@@ -1,5 +1,6 @@
 import difflib
 import re
+
 from .extraction import rule_extract
 
 MEDICATION = re.compile(r"\b(medication|drug|insulin|metformin|inhibitor|agonist|steroid|corticosteroid|"
@@ -35,10 +36,12 @@ def compare(a: str, b: str) -> dict:
             out.setdefault(_key(c), []).append(c)
         return out
 
+    def sig(items):
+        return sorted(c["source_text"].strip(" .;").lower() for c in items)
+
     ga, gb, changes = grouped(a), grouped(b), []
     for key in sorted(set(ga) | set(gb), key=str):
         before, after = ga.get(key, []), gb.get(key, [])
-        sig = lambda items: sorted((c["source_text"].strip(" .;").lower()) for c in items)
         if sig(before) == sig(after):
             continue
         sample = (after or before)[0]

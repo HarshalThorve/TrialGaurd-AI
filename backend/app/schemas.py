@@ -1,7 +1,8 @@
-from datetime import date as Date
 import math
 import re
+from datetime import date as Date
 from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 Operator = Literal["BETWEEN", "EQUALS", "NOT_EQUALS", "GREATER_THAN", "GREATER_OR_EQUAL",
@@ -175,6 +176,8 @@ class PatientData(BaseModel):
     age: int | None = Field(default=None, ge=0, le=120)
     gender: str | None = Field(default=None, max_length=40)
     diagnosis: str | None = Field(default=None, max_length=200)
+    diagnosed_date: Date | None = None
+    diagnosis_duration_months: float | None = Field(default=None, ge=0, le=1200)
     medical_history: list[str] = Field(default_factory=list, max_length=100)
     conditions: list[str] = Field(default_factory=list, max_length=100)
     labs: dict[str, Lab] = Field(default_factory=dict, max_length=100)
@@ -235,7 +238,244 @@ class ReviewIn(BaseModel):
     comment: str = Field(default="", max_length=4000)
 
 
+class CustomPatientInput(BaseModel):
+    name: str | None = Field(default=None, max_length=120)
+    condition: str = Field(min_length=1, max_length=200)
+    age: int | None = Field(default=None, ge=0, le=120)
+    gender: str | None = Field(default=None, max_length=40)
+    bmi: float | None = Field(default=None, gt=0, le=150)
+    hba1c: float | None = Field(default=None, gt=0, le=200)
+    hba1c_unit: Literal["%", "mmol/mol"] = "%"
+    diagnosis_duration_months: float | None = Field(default=None, ge=0, le=1200)
+    medications: list[str] = Field(default_factory=list, max_length=100)
+    medical_history: list[str] = Field(default_factory=list, max_length=100)
+
+    @field_validator("condition")
+    @classmethod
+    def clean_condition(cls, v: str) -> str:
+        return _non_blank(v, "condition")
+
+    @field_validator("bmi", "hba1c", "diagnosis_duration_months")
+    @classmethod
+    def finite_optional(cls, v: float | None):
+        if v is not None and not math.isfinite(v):
+            raise ValueError("Value must be finite.")
+        return v
+
+
+class CustomMatchRequest(BaseModel):
+    trial_id: str = Field(min_length=1, max_length=64)
+    patient: CustomPatientInput
+
+
+class CustomParseRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=1000)
+    default_condition: str = Field(default="", max_length=200)
+
+
+class ExplainMatchLLMOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    answer: str = Field(min_length=1, max_length=2000)
+    citations: list[str] = Field(default_factory=list, max_length=20)
+
+
+class AssistantCitationIn(BaseModel):
+    pmid: str = Field(min_length=1, max_length=40)
+    title: str = Field(default="", max_length=500)
+    journal: str = Field(default="", max_length=300)
+
+
+class AssistantContextIn(BaseModel):
+    trial_id: str = Field(min_length=1, max_length=64)
+    trial_title: str = Field(default="", max_length=500)
+    patient_id: str = Field(default="", max_length=40)
+    is_custom_patient: bool = False
+    classification: str = Field(default="", max_length=40)
+    passed_count: int = Field(default=0, ge=0, le=1000)
+    failed_count: int = Field(default=0, ge=0, le=1000)
+    unknown_count: int = Field(default=0, ge=0, le=1000)
+    unverified_count: int = Field(default=0, ge=0, le=1000)
+    criteria_results: list[dict] = Field(default_factory=list, max_length=300)
+    pubmed_citations: list[AssistantCitationIn] = Field(default_factory=list, max_length=25)
+
+
+class ExplainMatchRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=500)
+    context: AssistantContextIn
+
+    @field_validator("question")
+    @classmethod
+    def non_blank_question(cls, v: str) -> str:
+        return _non_blank(v, "question")
+
+
 class ProtocolIn(BaseModel):
     name: str = Field(default="Protocol comparison", min_length=1, max_length=200)
     text_a: str = Field(min_length=1, max_length=200_000)
     text_b: str = Field(min_length=1, max_length=200_000)
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("Comparison name cannot be empty")
+        return v.strip()
+
+    @field_validator("text_a", "text_b")
+    @classmethod
+    def non_blank_text(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("Protocol text cannot be empty")
+        return v
+
+
+AgentStageStatus = Literal[
+    "pending",
+    "completed",
+    "partial",
+    "awaiting_human",
+    "blocked",
+    "failed",
+    "skipped",
+]
+TechnicalWorkflowStatus = Literal[
+    "not_started",
+    "discovery_ready",
+    "awaiting_criteria_verification",
+    "screening_complete",
+    "partial",
+]
+HumanReviewWorkflowStatus = Literal[
+    "not_applicable",
+    "pending_review",
+    "decision_recorded",
+]
+ReviewDecision = Literal[
+    "CONFIRMED_FOR_FOLLOW_UP",
+    "CONFIRMED_NOT_SUITABLE",
+    "MORE_INFORMATION_NEEDED",
+    "UNRESOLVED",
+]
+
+
+class OrchestratorDiscoverIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    workflow_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    condition: str = Field(default="", max_length=200)
+    keyword: str = Field(default="", max_length=200)
+    status: str = Field(default="", pattern=r"^[A-Z_]*$")
+    phase: str = Field(default="", pattern=r"^(|EARLY_PHASE1|PHASE[1-4])$")
+    reviewer_id: str = Field(default="R001", min_length=1, max_length=40)
+
+    @model_validator(mode="after")
+    def require_query(self):
+        if not (self.condition.strip() or self.keyword.strip()):
+            raise ValueError("Enter a condition or keyword to discover trials.")
+        return self
+
+
+class OrchestratorCriteriaIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    workflow_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    trial_id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    method: Literal["auto", "gemini", "rules"] = "auto"
+    force_extract: bool = False
+    reviewer_id: str = Field(default="R001", min_length=1, max_length=40)
+
+
+class OrchestratorMatchIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    workflow_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    trial_id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    patient_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,20}$")
+    reviewer_id: str = Field(default="R001", min_length=1, max_length=40)
+
+
+class OrchestratorResearchIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    workflow_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    query: str = Field(default="", max_length=300)
+    trial_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    patient_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,20}$")
+    summarize: bool = True
+    max_summaries: int = Field(default=2, ge=0, le=3)
+    reviewer_id: str = Field(default="R001", min_length=1, max_length=40)
+
+
+class OrchestratorAdvanceIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    workflow_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    condition: str = Field(default="", max_length=200)
+    keyword: str = Field(default="", max_length=200)
+    status: str = Field(default="", pattern=r"^[A-Z_]*$")
+    phase: str = Field(default="", pattern=r"^(|EARLY_PHASE1|PHASE[1-4])$")
+    trial_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    patient_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,20}$")
+    extract_method: Literal["auto", "gemini", "rules"] = "auto"
+    force_extract: bool = False
+    include_research: bool = False
+    research_query: str = Field(default="", max_length=300)
+    summarize_research: bool = True
+    max_summaries: int = Field(default=2, ge=0, le=3)
+    reviewer_id: str = Field(default="R001", min_length=1, max_length=40)
+
+
+class OrchestratorMissionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    workflow_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    condition: str = Field(min_length=1, max_length=200)
+    phase: str = Field(default="", pattern=r"^(|EARLY_PHASE1|PHASE[1-4])$")
+    status: str = Field(default="", pattern=r"^[A-Z_]*$")
+    reviewer_id: str = Field(default="R001", min_length=1, max_length=40)
+
+    @field_validator("condition")
+    @classmethod
+    def non_blank_condition(cls, v: str) -> str:
+        return _non_blank(v, "condition")
+
+
+class OrchestratorReviewIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    workflow_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    result_id: int = Field(ge=1)
+    reviewer_id: str = Field(default="R001", min_length=1, max_length=40)
+    decision: ReviewDecision
+    criterion_marks: dict[str, Literal["VERIFIED", "UNRESOLVED"]] = {}
+    comment: str = Field(default="", max_length=4000)
+
+
+class AgentOutcomeOut(BaseModel):
+    agent: str
+    status: AgentStageStatus
+    origin: str | None = None
+    warnings: list[str] = Field(default_factory=list)
+    error: str | None = None
+    provenance: dict = Field(default_factory=dict)
+    data: dict | list | None = None
+
+
+class OrchestratorReviewStatusOut(BaseModel):
+    status: HumanReviewWorkflowStatus
+    latest_decision: ReviewDecision | None = None
+    queue_required: bool = False
+    result_id: int | None = None
+    history: list[dict] = Field(default_factory=list)
+
+
+class OrchestratorStateOut(BaseModel):
+    workflow_id: str
+    reconstructed_from_db: bool
+    technical_status: TechnicalWorkflowStatus
+    human_review_status: HumanReviewWorkflowStatus
+    next_action: str
+    disclaimer: str
+    selections: dict
+    agents: dict[str, AgentOutcomeOut]
+    trial: dict | None = None
+    criteria: dict | None = None
+    matching: dict | None = None
+    research: dict | None = None
+    review_status: OrchestratorReviewStatusOut
+    audit_trail: list[dict] = Field(default_factory=list)
+    runtime_telemetry: dict
+    mission: dict | None = None

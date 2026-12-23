@@ -36,7 +36,8 @@ export default function Protocols() {
   const [error, setError] = useState(null);
   const saved = useApi("/protocols");
   const upload = (k) => async (e) => {
-    const file = e.target.files[0];
+    const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
     if (file.size > MAX_TEXT) {
       setError(
@@ -44,10 +45,20 @@ export default function Protocols() {
       );
       return;
     }
-    const text = await file.text();
-    setForm((f) => ({ ...f, [k]: text }));
+    try {
+      const text = await file.text();
+      setForm((f) => ({ ...f, [k]: text }));
+      setError(null);
+    } catch (err) {
+      setError(err.message || "Could not read file.");
+    }
   };
   const run = async () => {
+    const name = form.name.trim();
+    if (!name) {
+      setError("Enter a comparison name.");
+      return;
+    }
     if (form.text_a.length > MAX_TEXT || form.text_b.length > MAX_TEXT) {
       setError(
         `Protocol text exceeds maximum length (${MAX_TEXT.toLocaleString()} characters).`,
@@ -58,7 +69,10 @@ export default function Protocols() {
     setError(null);
     try {
       setResult(
-        await api("/protocols/compare", { method: "POST", body: form }),
+        await api("/protocols/compare", {
+          method: "POST",
+          body: { ...form, name },
+        }),
       );
       saved.reload();
     } catch (e) {
@@ -98,7 +112,7 @@ export default function Protocols() {
         rows={12}
         maxLength={MAX_TEXT}
         value={form[k]}
-        onChange={(e) => setForm({ ...form, [k]: e.target.value })}
+        onChange={(e) => setForm((f) => ({ ...f, [k]: e.target.value }))}
       />
     </div>
   );
@@ -111,14 +125,19 @@ export default function Protocols() {
         <button
           className="btn-2"
           onClick={() =>
-            setForm({ ...form, text_a: EXAMPLE_A, text_b: EXAMPLE_B })
+            setForm((f) => ({ ...f, text_a: EXAMPLE_A, text_b: EXAMPLE_B }))
           }
         >
           Load example
         </button>
         <button
           className="btn"
-          disabled={busy || !form.text_a.trim() || !form.text_b.trim()}
+          disabled={
+            busy ||
+            !form.name.trim() ||
+            !form.text_a.trim() ||
+            !form.text_b.trim()
+          }
           onClick={run}
         >
           {busy && <Spinner />}Compare
@@ -129,16 +148,16 @@ export default function Protocols() {
         aria-label="Comparison name"
         maxLength={200}
         value={form.name}
-        onChange={(e) => setForm({ ...form, name: e.target.value })}
+        onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
       />
       <div className="mb-4 grid gap-4 lg:grid-cols-2">
         {box("text_a", "Version A (old)")}
         {box("text_b", "Version B (new)")}
       </div>
-      <Notice error>{error}</Notice>
+      <Notice error>{error || saved.error}</Notice>
       {result && (
         <div className="space-y-4">
-          <Notice>{result.comparison.note}</Notice>
+          <Notice>{result.comparison?.note}</Notice>
           <h2 className="font-semibold">Eligibility changes: {result.name}</h2>
           {result.comparison.changes.length ? (
             <Table head={["Change", "Category", "Section", "Before", "After"]}>
@@ -157,8 +176,8 @@ export default function Protocols() {
                   </td>
                   <td className="td">{c.category}</td>
                   <td className="td">{c.section}</td>
-                  <td className="td">{c.before.join("; ") || "—"}</td>
-                  <td className="td">{c.after.join("; ") || "—"}</td>
+                  <td className="td">{(c.before || []).join("; ") || "—"}</td>
+                  <td className="td">{(c.after || []).join("; ") || "—"}</td>
                 </tr>
               ))}
             </Table>
@@ -177,14 +196,14 @@ export default function Protocols() {
               ) : (
                 <div key={i}>
                   {d.before.map((l, j) => (
-                    <div key={j} className="bg-rose-50 px-2 text-rose-700">
+                    <div key={j} className="bg-[#F7EAEA] px-2 text-[#8F3737]">
                       − {l}
                     </div>
                   ))}
                   {d.after.map((l, j) => (
                     <div
                       key={j}
-                      className="bg-emerald-50 px-2 text-emerald-700"
+                      className="bg-[#E9F3EE] px-2 text-[#286A4E]"
                     >
                       + {l}
                     </div>

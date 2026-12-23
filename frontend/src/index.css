@@ -1,13 +1,122 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
-@layer base { body { @apply bg-slate-50 text-slate-800 antialiased text-sm; } }
+
+:root {
+  /* Sidebar — Warm Charcoal-Graphite */
+  --bg-sidebar: #252321;
+  --bg-sidebar-hover: #312E2B;
+  --bg-sidebar-active: #3A3633;
+  --bg-sidebar-card: #2E2B28;
+  --border-sidebar: #423E3A;
+  --divider-sidebar: #3A3633;
+  --text-sidebar: #E8E4DC;
+  --text-sidebar-muted: #C7C1B8;
+  --text-sidebar-subtle: #B5AFA6;
+
+  /* Workspace Surfaces — Warm Stone & Alabaster */
+  --bg-canvas: #EAE8E3;
+  --bg-header: #F4F2EE;
+  --bg-surface: #FBFBF9;
+  --bg-subtle: #F0EEE9;
+  --bg-track: #E6E3DC;
+  --border-hairline: #DBD8D0;
+  --border-input: #D6D2C9;
+  --border-grid: #DFDCD4;
+
+  /* Buttons & Text Hierarchy */
+  --btn-primary: #2F2D2A;
+  --btn-primary-hover: #1F1E1C;
+  --btn-disabled-bg: #DBD8D0;
+  --btn-disabled-text: #7A756D;
+  --text-primary: #1F1E1C;
+  --text-secondary: #6D6962;
+  --text-subtle: #8A867E;
+
+  /* Muted Semantic Status Colors (charts, checkmarks, small badges only) */
+  --status-pass: #3A8F6B;
+  --status-pass-soft: #E9F3EE;
+  --status-pass-text: #286A4E;
+  --status-pass-border: #C5DFD3;
+
+  --status-warn: #C98A2E;
+  --status-warn-soft: #F8F0E3;
+  --status-warn-text: #8C5E1A;
+  --status-warn-border: #E8D2AE;
+
+  --status-fail: #C05656;
+  --status-fail-soft: #F7EAEA;
+  --status-fail-text: #8F3737;
+  --status-fail-border: #E5C5C5;
+
+  --status-other: #6B7B8C;
+  --status-other-soft: #ECEFF2;
+  --status-other-text: #4A5866;
+  --status-other-border: #CFD7DF;
+
+  --status-draft: #8A867E;
+  --status-draft-soft: #EFECE6;
+  --status-draft-text: #5E5A53;
+  --status-draft-border: #D9D4CB;
+}
+
+@layer base {
+  body {
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    @apply antialiased text-[13.5px] leading-relaxed;
+  }
+
+  *:focus-visible {
+    outline: 2px solid rgba(47, 45, 42, 0.35);
+    outline-offset: 2px;
+  }
+
+  input[type="checkbox"] {
+    accent-color: #2F2D2A;
+  }
+}
+
 @layer components {
-  .card { @apply rounded-xl border border-slate-200 bg-white p-5 shadow-sm; }
-  .btn { @apply inline-flex items-center justify-center gap-2 rounded-lg bg-teal-600 px-3.5 py-2 font-medium text-white transition hover:bg-teal-700 disabled:opacity-50; }
-  .btn-2 { @apply inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 font-medium text-slate-700 transition hover:bg-slate-100 disabled:opacity-50; }
-  .input { @apply w-full rounded-lg border border-slate-300 bg-white px-3 py-2 outline-none focus:border-teal-500 focus:ring-2 focus:ring-teal-100; }
-  .th { @apply px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide text-slate-500; }
-  .td { @apply border-t border-slate-100 px-3 py-2.5 align-top; }
-  .label { @apply mb-1 block text-xs font-medium text-slate-500; }
+  .card {
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    @apply rounded-xl p-5;
+  }
+
+  .btn {
+    background-color: var(--btn-primary);
+    color: var(--bg-surface);
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition hover:bg-[#1F1E1C] disabled:cursor-not-allowed disabled:bg-[#DBD8D0] disabled:text-[#7A756D] disabled:hover:bg-[#DBD8D0];
+  }
+
+  .btn-2 {
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-input);
+    color: var(--text-primary);
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition hover:bg-[#F0EEE9] hover:border-[#C6C1B7] disabled:cursor-not-allowed disabled:bg-[#F0EEE9] disabled:text-[#8A867E];
+  }
+
+  .input {
+    background-color: var(--bg-subtle);
+    border: 1px solid var(--border-input);
+    color: var(--text-primary);
+    @apply w-full rounded-lg px-3 py-2 text-sm outline-none transition placeholder:text-[#8A867E] focus:border-[#6D6962] focus:bg-[#FBFBF9] focus:ring-2 focus:ring-[#2F2D2A]/10;
+  }
+
+  .th {
+    color: var(--text-secondary);
+    @apply px-4 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wider;
+  }
+
+  .td {
+    border-top: 1px solid #EAE6DE;
+    color: var(--text-primary);
+    @apply px-4 py-3 align-top;
+  }
+
+  .label {
+    color: var(--text-secondary);
+    @apply mb-1 block text-xs font-medium;
+  }
 }

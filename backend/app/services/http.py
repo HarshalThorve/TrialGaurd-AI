@@ -1,12 +1,14 @@
 """GET with timeout, retry and a database-backed cache for fallback."""
-from datetime import UTC, datetime
 import json
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import UTC, datetime
+
 import httpx
 from sqlalchemy.orm import Session
+
 from .. import config
 from ..models import ApiCache, now
 
@@ -37,6 +39,16 @@ def _is_fresh(fetched_at: str, ttl_seconds: int) -> bool:
         return False
 
 
+class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.startswith("https://"):
+            raise urllib.error.URLError("Refused redirect to non-HTTPS URL")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_HTTPS_OPENER = urllib.request.build_opener(_HttpsOnlyRedirectHandler)
+
+
 def fetch(url: str, params: dict) -> str:
     error = "unknown error"
     for attempt in range(2):
@@ -50,9 +62,12 @@ def fetch(url: str, params: dict) -> str:
             if r.status_code == 403:  # some services reject particular HTTP client libraries
                 if not url.startswith("https://"):
                     raise ApiUnavailable("Refused non-HTTPS fallback URL")
-                req = urllib.request.Request(f"{url}?{urllib.parse.urlencode(params)}", headers={"User-Agent": AGENT})
-                with urllib.request.urlopen(req, timeout=10) as resp:
-                    return resp.read().decode()
+                req = urllib.request.Request(  # noqa: S310 - scheme validated above and on every redirect
+                    f"{url}?{urllib.parse.urlencode(params)}",
+                    headers={"User-Agent": AGENT},
+                )
+                with _HTTPS_OPENER.open(req, timeout=10) as resp:
+                    return resp.read().decode("utf-8", errors="replace")
         except (httpx.HTTPError, urllib.error.URLError, TimeoutError, OSError) as exc:
             error = type(exc).__name__
         time.sleep(delay)

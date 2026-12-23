@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
+
 from .. import audit, models, seed
 from ..database import get_db
 from ..schemas import PatientIn
@@ -19,7 +20,7 @@ def list_patients(q: str = "", db: Session = Depends(get_db)):
     def haystack(p):
         d = p.data
         return " ".join([p.id, d.get("diagnosis") or "", d.get("gender") or "", d.get("scenario") or "",
-                         *d.get("conditions", []), *(m["name"] for m in d.get("medications", []))]).lower()
+                         *(d.get("conditions") or []), *(m.get("name") or "" for m in (d.get("medications") or []))]).lower()
 
     return [as_dict(p) for p in rows if needle in haystack(p)]
 
@@ -37,9 +38,14 @@ def create(body: PatientIn, db: Session = Depends(get_db)):
 
 @router.post("/import-samples")
 def import_samples(db: Session = Depends(get_db)):
-    added = seed.import_patients(db)
-    audit.log(db, f"Imported {added} sample profiles", "Patient Profiles")
-    return {"added": added}
+    stats: dict[str, int] = {}
+    added = seed.import_patients(db, stats=stats)
+    updated = stats.get("updated", 0)
+    action = f"Imported {added} sample profiles"
+    if updated:
+        action += f" and backfilled labs for {updated} existing profile(s)"
+    audit.log(db, action, "Patient Profiles")
+    return {"added": added, "updated": updated}
 
 
 def get_patient(db, pid):

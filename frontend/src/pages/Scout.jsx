@@ -4,13 +4,17 @@ import { ExternalLink, Search, Wand2 } from "lucide-react";
 import { api, useApi } from "../api";
 import {
   Badge,
+  cleanEligibilityDisplay,
   Empty,
   Header,
   Loading,
   Modal,
   Notice,
+  Pager,
   Spinner,
 } from "../components/ui";
+
+const PAGE_SIZE = 12;
 
 const STATUSES = [
   "RECRUITING",
@@ -27,7 +31,7 @@ const PHASES = ["EARLY_PHASE1", "PHASE1", "PHASE2", "PHASE3", "PHASE4"];
 function Detail({ id, onClose }) {
   const { data: t, error } = useApi(`/trials/${encodeURIComponent(id)}`);
   const list = (items) =>
-    items.length ? (
+    items?.length ? (
       <ul className="list-disc space-y-1 pl-5">
         {items.map((x, i) => (
           <li key={i}>{x}</li>
@@ -50,7 +54,10 @@ function Detail({ id, onClose }) {
             {t.is_sample && <Badge>SAMPLE</Badge>}
           </div>
           <div className="flex flex-wrap gap-2">
-            <Link className="btn" to={`/criteria?trial=${t.id}`}>
+            <Link
+              className="btn"
+              to={`/criteria?trial=${encodeURIComponent(t.id)}`}
+            >
               <Wand2 size={16} />
               Extract Criteria
             </Link>
@@ -74,9 +81,9 @@ function Detail({ id, onClose }) {
             <p>
               Sponsor: {t.sponsor || "Not listed"}
               <br />
-              Conditions: {t.conditions.join(", ") || "Not listed"}
+              Conditions: {(t.conditions || []).join(", ") || "Not listed"}
               <br />
-              Locations: {t.locations.join(" · ") || "Not listed"}
+              Locations: {(t.locations || []).join(" · ") || "Not listed"}
             </p>
           </section>
           <section>
@@ -92,7 +99,7 @@ function Detail({ id, onClose }) {
               Full eligibility text as received
             </summary>
             <pre className="mt-2 whitespace-pre-wrap rounded-lg bg-slate-50 p-3 font-sans">
-              {t.eligibility_text}
+              {cleanEligibilityDisplay(t.eligibility_text)}
             </pre>
           </details>
         </div>
@@ -110,6 +117,7 @@ export default function Scout() {
     phase: "",
   });
   const [result, setResult] = useState(null);
+  const [page, setPage] = useState(1);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const saved = useApi("/trials");
@@ -124,6 +132,7 @@ export default function Scout() {
     setError(null);
     try {
       setResult(await api(`/trials/search?${new URLSearchParams(form)}`));
+      setPage(1);
       saved.reload();
     } catch (err) {
       setError(err.message);
@@ -131,6 +140,9 @@ export default function Scout() {
     setBusy(false);
   };
   const trials = result ? result.studies : saved.data;
+  const totalTrials = trials?.length || 0;
+  const safePage = Math.min(page, Math.max(1, Math.ceil(totalTrials / PAGE_SIZE)));
+  const pagedTrials = trials ? trials.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE) : [];
   const option = (x) => (
     <option key={x} value={x}>
       {x.replaceAll("_", " ")}
@@ -185,40 +197,54 @@ export default function Scout() {
         <span>
           {result
             ? `${result.studies.length} results (${result.source})`
-            : "Workspace trials"}
+            : `Workspace trials${trials ? ` (${trials.length})` : ""}`}
         </span>
         {result && (
-          <button className="underline" onClick={() => setResult(null)}>
+          <button
+            className="underline"
+            onClick={() => {
+              setResult(null);
+              setPage(1);
+            }}
+          >
             Show workspace
           </button>
         )}
       </div>
       {!trials ? (
-        <Loading />
+        !(error || saved.error) && <Loading />
       ) : !trials.length ? (
         <Empty>No trials matched. Try fewer filters.</Empty>
       ) : (
-        <div className="grid gap-3 md:grid-cols-2">
-          {trials.map((t) => (
-            <button
-              key={t.id}
-              className="card text-left transition hover:border-teal-400 hover:shadow"
-              onClick={() => setParams({ trial: t.id })}
-            >
-              <div className="mb-2 flex flex-wrap gap-2">
-                <Badge>{t.id}</Badge>
-                <Badge>{t.phase}</Badge>
-                <Badge>{t.status}</Badge>
-                {t.is_sample && <Badge>SAMPLE</Badge>}
-              </div>
-              <h3 className="font-semibold">{t.title}</h3>
-              <p className="mt-1 line-clamp-2 text-slate-500">
-                {t.description}
-              </p>
-              <p className="mt-2 text-xs text-slate-400">{t.sponsor}</p>
-            </button>
-          ))}
-        </div>
+        <>
+          <div className="grid gap-3 md:grid-cols-2">
+            {pagedTrials.map((t) => (
+              <button
+                key={t.id}
+                className="card text-left transition hover:border-[#6D6962] hover:bg-[#F0EEE9]/40"
+                onClick={() => setParams({ trial: t.id })}
+              >
+                <div className="mb-2 flex flex-wrap gap-2">
+                  <Badge>{t.id}</Badge>
+                  <Badge>{t.phase}</Badge>
+                  <Badge>{t.status}</Badge>
+                  {t.is_sample && <Badge>SAMPLE</Badge>}
+                </div>
+                <h3 className="font-semibold">{t.title}</h3>
+                <p className="mt-1 line-clamp-2 text-slate-500">
+                  {t.description}
+                </p>
+                <p className="mt-2 text-xs text-slate-400">{t.sponsor}</p>
+              </button>
+            ))}
+          </div>
+          <Pager
+            page={safePage}
+            pageSize={PAGE_SIZE}
+            total={totalTrials}
+            onPage={setPage}
+          />
+        </>
       )}
       {params.get("trial") && (
         <Detail id={params.get("trial")} onClose={() => setParams({})} />

@@ -21,6 +21,11 @@ export async function api(path, { method = 'GET', body, signal, timeoutMs = DEFA
     })
   } catch (err) {
     if (err?.name === 'AbortError') throw err
+    if (controller.signal.aborted) {
+      throw controller.signal.reason instanceof Error
+        ? controller.signal.reason
+        : new Error('Request timed out.')
+    }
     throw new Error('Cannot reach the backend. Is it running?')
   } finally {
     clearTimeout(timer)
@@ -29,7 +34,9 @@ export async function api(path, { method = 'GET', body, signal, timeoutMs = DEFA
   const data = await res.json().catch(() => null)
   if (!res.ok) {
     const d = data?.detail
-    throw new Error(Array.isArray(d) ? d.map(e => `${e.loc.slice(1).join('.')}: ${e.msg}`).join('; ') : d || `Request failed (${res.status})`)
+    const err = new Error(Array.isArray(d) ? d.map(e => `${e.loc.slice(1).join('.')}: ${e.msg}`).join('; ') : d || `Request failed (${res.status})`)
+    err.status = res.status
+    throw err
   }
   return data
 }

@@ -5,6 +5,7 @@ and adds every uncovered line as UNSUPPORTED so nothing is silently dropped.
 """
 import json
 import re
+
 from ..schemas import Criterion, ExtractedCriteria
 
 WORD_NUMBERS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,

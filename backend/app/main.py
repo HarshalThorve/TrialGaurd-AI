@@ -1,12 +1,14 @@
 import logging
 from contextlib import asynccontextmanager
+
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.orm import Session
+
 from . import audit, config, models, seed
 from .database import Base, SessionLocal, engine, get_db
-from .routers import matching, patients, research, trials
+from .routers import assistant, matching, orchestrator, patients, research, trials
 from .services import gemini
 
 logger = logging.getLogger(__name__)
@@ -14,9 +16,12 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(_):
-    Base.metadata.create_all(engine)
-    with SessionLocal() as db:
-        seed.seed(db)
+    dialect_driver = engine.url.drivername
+    if config.db_auto_create_tables(dialect_driver):
+        Base.metadata.create_all(engine)
+    if config.db_auto_seed(dialect_driver):
+        with SessionLocal() as db:
+            seed.seed(db)
     yield
 
 
@@ -46,7 +51,7 @@ async def unhandled_exception(_request: Request, exc: Exception):
     return JSONResponse(status_code=500, content={"detail": "Internal server error."})
 
 
-for r in (trials, patients, matching, research):
+for r in (trials, patients, matching, research, orchestrator, assistant):
     app.include_router(r.router)
 
 

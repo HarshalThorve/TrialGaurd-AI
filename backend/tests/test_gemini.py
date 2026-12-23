@@ -1,4 +1,4 @@
-"""Tests for Gemini 4 Hydrogen via the official google-genai Interactions API (mocked, no live key required)."""
+"""Tests for Gemini 4 Hydrogen via the official google-genai Interactions API (mocked, no live calls)."""
 import json
 from types import SimpleNamespace
 
@@ -6,7 +6,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from google import genai
-from google.genai import types
+from google.genai import _interactions_errors, types
 from google.genai._gaos.errors.genaierror import GenAiError
 
 from app import config
@@ -54,6 +54,13 @@ def _make_interaction(text: str, status: str = "completed"):
     )
 
 
+def _interactions_http_error(code: int, message: str) -> _interactions_errors.APIError:
+    req = httpx.Request("POST", config.gemini_interactions_endpoint())
+    body = {"error": {"message": message, "code": "error_code"}}
+    resp = httpx.Response(status_code=code, json=body, request=req)
+    return _interactions_errors.APIError.generate(code, body, None, resp)
+
+
 def _genai_http_error(code: int, message: str) -> GenAiError:
     raw = httpx.Response(
         status_code=code,
@@ -63,16 +70,67 @@ def _genai_http_error(code: int, message: str) -> GenAiError:
     return GenAiError(message, raw_response=raw)
 
 
-def test_default_config_targets_gemini_4_hydrogen_interactions(monkeypatch):
+def test_default_config_targets_gemini_3_5_flash_lite_interactions(monkeypatch):
     monkeypatch.delenv("GEMINI_MODEL", raising=False)
     monkeypatch.delenv("GEMINI_API_VERSION", raising=False)
     monkeypatch.delenv("GEMINI_API_BASE", raising=False)
-    assert config.gemini_model() == "gemini-4-hydrogen"
+    monkeypatch.delenv("GEMINI_TIMEOUT_SECONDS", raising=False)
+    assert config.gemini_model() == "gemini-3.5-flash-lite"
     assert config.gemini_api_version() == "v1beta"
     assert config.gemini_interactions_endpoint() == "https://generativelanguage.googleapis.com/v1beta/interactions"
-    # Non-HTTPS override rejected safely
+    assert 30_000 <= config.gemini_timeout_ms() <= 60_000
     monkeypatch.setenv("GEMINI_API_BASE", "http://insecure.example")
     assert config.gemini_api_base() == "https://generativelanguage.googleapis.com"
+
+
+def test_client_disables_hidden_sdk_retries(monkeypatch):
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-4-hydrogen")
+    client = gemini._client("dummy-key")
+    opts = client._api_client._http_options
+    assert opts.api_version == "v1beta"
+    assert opts.retry_options.attempts == 1
+    assert opts.timeout == config.gemini_timeout_ms()
+
+
+def test_sdk_wire_503_capped_at_two_total_http_calls(monkeypatch):
+    """Prove SDK HttpRetryOptions(attempts=1) + outer max 2 attempts emits only 2 HTTP calls total on 503."""
+    secret = "AIza-SECRET-WIRE-503"
+    http_calls = []
+    monkeypatch.setenv("GEMINI_API_KEY", secret)
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-4-hydrogen")
+    monkeypatch.setattr(gemini.time, "sleep", lambda _s: None)
+
+    def transport_handler(request: httpx.Request) -> httpx.Response:
+        http_calls.append(str(request.url))
+        return httpx.Response(
+            503,
+            json={"error": {
+                "message": f"gemini-4-hydrogen high demand (key={secret})",
+                "code": "service_unavailable",
+            }},
+        )
+
+    def make_client(api_key: str) -> genai.Client:
+        return genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(
+                api_version="v1beta",
+                base_url="https://generativelanguage.googleapis.com",
+                timeout=config.gemini_timeout_ms(),
+                retry_options=types.HttpRetryOptions(attempts=1),
+                httpx_client=httpx.Client(transport=httpx.MockTransport(transport_handler)),
+            ),
+        )
+
+    monkeypatch.setattr(gemini, "_client", make_client)
+    with pytest.raises(gemini.GeminiUnavailable) as excinfo:
+        gemini.generate_json("hello")
+
+    msg = str(excinfo.value)
+    assert len(http_calls) == 2
+    assert "503" in msg
+    assert "high demand" in msg
+    assert secret not in msg
 
 
 def test_gemini_status_and_missing_key(monkeypatch):
@@ -97,7 +155,6 @@ def test_gemini_status_and_missing_key(monkeypatch):
 
         status = client.get("/api/gemini/status?verify=true").json()
         assert status["available"] is False
-        assert status["endpoint"] == "https://generativelanguage.googleapis.com/v1beta/interactions"
 
         r_gem = client.post("/api/trials/SAMPLE-T2D-001/extract?method=gemini")
         assert r_gem.status_code == 503
@@ -107,6 +164,45 @@ def test_gemini_status_and_missing_key(monkeypatch):
         body = r_auto.json()
         assert body["origin"] == "rules"
         assert "rule-based" in body["warning"].lower()
+
+
+def test_unavailable_503_triggers_auto_fallback_and_explicit_gemini_failure(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-4-hydrogen")
+    monkeypatch.setattr(gemini.time, "sleep", lambda _s: None)
+
+    def fail_503(**kw):
+        raise _interactions_http_error(503, "gemini-4-hydrogen is currently experiencing high demand")
+
+    interactions = _FakeInteractions(handler=fail_503)
+    monkeypatch.setattr(gemini, "_client", lambda api_key: _FakeClient(interactions=interactions))
+
+    with TestClient(app) as client:
+        # Explicit gemini-only fails cleanly with 503 and preserves diagnostic message
+        r_gem = client.post("/api/trials/SAMPLE-T2D-001/extract?method=gemini")
+        assert r_gem.status_code == 503
+        assert "503" in r_gem.json()["detail"]
+        assert "high demand" in r_gem.json()["detail"]
+
+        # Auto falls back cleanly to local deterministic rule-based extraction
+        r_auto = client.post("/api/trials/SAMPLE-T2D-001/extract?method=auto")
+        assert r_auto.status_code == 200
+        auto_body = r_auto.json()
+        assert auto_body["origin"] == "rules"
+        assert "503" in auto_body["warning"]
+        assert "rule-based" in auto_body["warning"].lower()
+
+        # Research summarize fails honestly with 503 when Gemini returns 503
+        monkeypatch.setattr(pubmed, "fetch", lambda url, params: (
+            json.dumps({"esearchresult": {"idlist": ["555555"]}}) if "esearch" in url else
+            "<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>555555</PMID>"
+            "<Article><ArticleTitle>T</ArticleTitle><Abstract><AbstractText>Abstract text.</AbstractText></Abstract></Article>"
+            "</MedlineCitation></PubmedArticle></PubmedArticleSet>"
+        ))
+        assert client.get("/api/research/search?q=fallback-503").status_code == 200
+        r_sum = client.post("/api/research/555555/summarize")
+        assert r_sum.status_code == 503
+        assert "503" in r_sum.json()["detail"]
 
 
 def test_verify_configuration_calls_models_get(monkeypatch):
@@ -156,6 +252,7 @@ def test_interactions_wire_request_format(monkeypatch):
                 api_version="v1beta",
                 base_url="https://generativelanguage.googleapis.com",
                 timeout=60000,
+                retry_options=types.HttpRetryOptions(attempts=1),
                 httpx_client=httpx.Client(transport=httpx.MockTransport(transport_handler)),
             ),
         )
@@ -211,6 +308,7 @@ def test_criteria_extraction_uses_interactions_structured_output(monkeypatch):
     call = interactions.calls[0]
     assert call["model"] == "gemini-4-hydrogen"
     assert call["store"] is False
+    assert call["automatic_continuation"] is False
     assert call["system_instruction"] == gemini.CRITERIA_SYSTEM
     assert call["response_format"]["mime_type"] == "application/json"
     assert call["response_format"]["schema"] == ExtractedCriteria.model_json_schema()
@@ -241,6 +339,7 @@ def test_research_summarization_route_with_interactions(monkeypatch):
         resp = client.post("/api/research/123456/summarize")
         assert resp.status_code == 200
         assert resp.json()["summary"] == summary_payload["summary"]
+    assert interactions.calls[0]["automatic_continuation"] is False
     assert interactions.calls[0]["response_format"]["schema"] == ArticleSummary.model_json_schema()
 
 
@@ -257,37 +356,51 @@ def test_incomplete_interaction_rejected(monkeypatch):
     (403, "authentication failed", 1),
     (404, "not found", 1),
     (429, "rate limit", 2),
-    (503, "service error", 2),
+    (500, "500", 2),
+    (502, "502", 2),
+    (503, "503", 2),
+    (504, "504", 2),
 ])
 def test_interactions_errors_and_key_redaction(monkeypatch, code, expected_fragment, expected_attempts):
     secret = "AIza-SUPER-SECRET-KEY-999"
     monkeypatch.setenv("GEMINI_API_KEY", secret)
-    monkeypatch.setattr(gemini.time, "sleep", lambda _s: None)
+    sleeps = []
+    monkeypatch.setattr(gemini.time, "sleep", lambda s: sleeps.append(s))
 
-    def fail(**kw):
-        raise _genai_http_error(code, f"error containing {secret}")
+    for err_factory in (
+        lambda: _interactions_http_error(code, f"upstream failure with {secret}"),
+        lambda: _genai_http_error(code, f"upstream failure with {secret}"),
+    ):
+        sleeps.clear()
+        interactions = _FakeInteractions(handler=lambda f=err_factory, **kw: (_ for _ in ()).throw(f()))
+        monkeypatch.setattr(gemini, "_client", lambda api_key, i=interactions: _FakeClient(interactions=i))
 
-    interactions = _FakeInteractions(handler=fail)
-    monkeypatch.setattr(gemini, "_client", lambda api_key: _FakeClient(interactions=interactions))
-
-    with pytest.raises(gemini.GeminiUnavailable) as excinfo:
-        gemini.generate_json("hello")
-    msg = str(excinfo.value)
-    assert expected_fragment in msg.lower()
-    assert secret not in msg
-    assert len(interactions.calls) == expected_attempts
+        with pytest.raises(gemini.GeminiUnavailable) as excinfo:
+            gemini.generate_json("hello")
+        msg = str(excinfo.value)
+        assert expected_fragment in msg.lower()
+        assert secret not in msg
+        assert len(interactions.calls) == expected_attempts
+        assert len(sleeps) == max(0, expected_attempts - 1)
 
 
-def test_timeout_error_retries_and_raises_unavailable(monkeypatch):
+def test_timeout_and_connection_errors_bounded_retry(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
-    monkeypatch.setattr(gemini.time, "sleep", lambda _s: None)
+    sleeps = []
+    monkeypatch.setattr(gemini.time, "sleep", lambda s: sleeps.append(s))
+    dummy_req = httpx.Request("POST", config.gemini_interactions_endpoint())
 
-    def timeout(**kw):
-        raise httpx.ReadTimeout("timed out")
+    for exc, pattern in (
+        (_interactions_errors.APITimeoutError(dummy_req), "timed out"),
+        (_interactions_errors.APIConnectionError(message="conn failed", request=dummy_req), "connection error"),
+        (httpx.ReadTimeout("timed out"), "timed out"),
+        (httpx.ConnectError("refused"), "connection error"),
+    ):
+        sleeps.clear()
+        interactions = _FakeInteractions(handler=lambda e=exc, **kw: (_ for _ in ()).throw(e))
+        monkeypatch.setattr(gemini, "_client", lambda api_key, i=interactions: _FakeClient(interactions=i))
 
-    interactions = _FakeInteractions(handler=timeout)
-    monkeypatch.setattr(gemini, "_client", lambda api_key: _FakeClient(interactions=interactions))
-
-    with pytest.raises(gemini.GeminiUnavailable, match="timed out"):
-        gemini.generate_json("hello")
-    assert len(interactions.calls) == 2
+        with pytest.raises(gemini.GeminiUnavailable, match=pattern):
+            gemini.generate_json("hello")
+        assert len(interactions.calls) == 2
+        assert len(sleeps) == 1

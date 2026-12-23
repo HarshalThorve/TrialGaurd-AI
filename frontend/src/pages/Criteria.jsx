@@ -4,6 +4,7 @@ import { CheckCheck, Plus, Save, Trash2, Wand2 } from "lucide-react";
 import { api, reviewer, useApi } from "../api";
 import {
   Badge,
+  cleanEligibilityDisplay,
   Empty,
   Header,
   Loading,
@@ -53,7 +54,12 @@ function fromText(op, text) {
   const t = String(text).trim();
   if (op === "UNSUPPORTED" || t === "") return null;
   const num = (x) => (x.trim() !== "" && !isNaN(x) ? Number(x) : x.trim());
-  if (op === "BETWEEN") return t.split(/,|\bto\b/).map(num);
+  if (op === "BETWEEN")
+    return t
+      .split(/,|\bto\b|\s+[-–]\s+/)
+      .map((x) => x.trim())
+      .filter((x) => x !== "")
+      .map(num);
   if (op === "IN" || op === "NOT_IN")
     return t
       .split(",")
@@ -68,8 +74,9 @@ export default function Criteria() {
   const trials = useApi("/trials");
   const geminiReady = Boolean(health.data?.gemini_configured);
   const id = params.get("trial") || trials.data?.[0]?.id;
-  const trial = useApi(id && `/trials/${id}`);
-  const crit = useApi(id && `/trials/${id}/criteria`);
+  const encodedId = id ? encodeURIComponent(id) : "";
+  const trial = useApi(id && `/trials/${encodedId}`);
+  const crit = useApi(id && `/trials/${encodedId}/criteria`);
   const [rows, setRows] = useState([]);
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState("");
@@ -110,7 +117,7 @@ export default function Criteria() {
         )
       )
         return;
-      const res = await api(`/trials/${id}/extract?method=${method}`, {
+      const res = await api(`/trials/${encodedId}/extract?method=${method}`, {
         method: "POST",
       });
       await crit.reload();
@@ -125,7 +132,7 @@ export default function Criteria() {
         ...c,
         value: fromText(c.operator, text),
       }));
-      const res = await api(`/trials/${id}/criteria`, {
+      const res = await api(`/trials/${encodedId}/criteria`, {
         method: "PUT",
         body: { criteria, reviewer_id: reviewer.get() },
       });
@@ -139,8 +146,9 @@ export default function Criteria() {
   return (
     <>
       <Header
-        title="Criteria Translator"
-        subtitle="AI or rules draft the criteria; a researcher verifies them"
+        breadcrumb="Trial details"
+        title="Trial details"
+        subtitle="AI or rules draft structured criteria; a coordinator verifies each rule against source text."
       >
         <button
           className="btn"
@@ -187,6 +195,9 @@ export default function Criteria() {
           setParams({ trial: e.target.value });
         }}
       >
+        {id && !trials.data.some((t) => t.id === id) && (
+          <option value={id}>{id} (not in workspace)</option>
+        )}
         {trials.data.map((t) => (
           <option key={t.id} value={t.id}>
             {t.id} — {t.title}
@@ -198,18 +209,23 @@ export default function Criteria() {
           !geminiReady &&
           "Gemini API is unavailable (GEMINI_API_KEY not configured). Extract Criteria will use the local rule-based parser (not AI)."}
       </Notice>
-      <Notice error>{msg.error || trial.error}</Notice>
+      <Notice error>{msg.error || trial.error || crit.error}</Notice>
       <Notice>{msg.warning}</Notice>
       <Notice ok>{msg.ok}</Notice>
       <Notice>
         {crit.data?.stale &&
           "The trial text changed after these criteria were created. Extract again."}
       </Notice>
+      {!id ? (
+        <Empty>No saved trials. Import a trial in Trial Scout first.</Empty>
+      ) : (
       <div className="grid gap-4 xl:grid-cols-5">
-        <div className="card xl:col-span-2">
+        <div className="card self-start lg:sticky lg:top-20 xl:col-span-2">
           <h2 className="mb-2 font-semibold">Original eligibility text</h2>
-          <pre className="max-h-[70vh] overflow-auto whitespace-pre-wrap font-sans text-slate-600">
-            {trial.data?.eligibility_text || "…"}
+          <pre className="max-h-[68vh] overflow-auto whitespace-pre-wrap font-sans text-slate-600">
+            {trial.data?.eligibility_text
+              ? cleanEligibilityDisplay(trial.data.eligibility_text)
+              : "…"}
           </pre>
         </div>
         <div className="xl:col-span-3">
@@ -253,7 +269,7 @@ export default function Criteria() {
                       field: "age",
                       operator: "BETWEEN",
                       text: "",
-                      unit: "",
+                      unit: null,
                       source_text: "",
                       status: "DRAFT",
                       critical: true,
@@ -280,7 +296,7 @@ export default function Criteria() {
           {!rows.length ? (
             <Empty>No criteria yet. Click Extract Criteria.</Empty>
           ) : (
-            <div className="space-y-3">
+            <div className="max-h-[72vh] space-y-3 overflow-y-auto pr-1">
               {rows.map((r, i) => (
                 <div key={i} className="card !p-3">
                   <div className="grid grid-cols-2 gap-2 md:grid-cols-5">
@@ -353,7 +369,7 @@ export default function Criteria() {
                     onChange={(e) => change(i, { source_text: e.target.value })}
                   />
                   {r.note && (
-                    <p className="mt-1 text-xs text-amber-700">{r.note}</p>
+                    <p className="mt-1 text-xs text-[#8C5E1A]">{r.note}</p>
                   )}
                   <div className="mt-2 flex flex-wrap items-center gap-3">
                     <Badge>{r.status}</Badge>
@@ -392,7 +408,7 @@ export default function Criteria() {
                       }
                     />
                     <button
-                      className="ml-auto text-rose-600"
+                      className="ml-auto text-[#C05656] hover:text-[#8F3737]"
                       aria-label="Remove criterion"
                       onClick={() => {
                         setRows(rows.filter((_, j) => j !== i));
@@ -411,12 +427,13 @@ export default function Criteria() {
             rows always send the patient to human review.
           </p>
           {verified > 0 && !dirty && (
-            <Link className="btn mt-3" to={`/matching?trial=${id}`}>
+            <Link className="btn mt-3" to={`/matching?trial=${encodedId}&rematch=1`}>
               Continue to matching →
             </Link>
           )}
         </div>
       </div>
+      )}
     </>
   );
 }

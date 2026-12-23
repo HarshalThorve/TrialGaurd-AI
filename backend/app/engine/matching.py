@@ -12,8 +12,16 @@ from datetime import date, timedelta
 PASS, FAIL, UNKNOWN = "PASS", "FAIL", "UNKNOWN"
 MATCH, MISMATCH, REVIEW = "POTENTIAL MATCH", "POTENTIAL MISMATCH", "NEEDS REVIEW"
 
+def hba1c_mmol_mol_to_pct(v: float) -> float:
+    return v / 10.929 + 2.15
+
+
+def hba1c_pct_to_mmol_mol(v: float) -> float:
+    return (v - 2.15) * 10.929
+
+
 LAB_UNITS = {  # field -> {unit: converter to canonical unit}
-    "hba1c": {"%": lambda v: v, "mmol/mol": lambda v: v * 0.09148 + 2.152},
+    "hba1c": {"%": lambda v: v, "mmol/mol": hba1c_mmol_mol_to_pct},
     "fasting_glucose": {"mg/dl": lambda v: v, "mmol/l": lambda v: v * 18.016},
     "creatinine": {"mg/dl": lambda v: v, "umol/l": lambda v: v / 88.42},
     "hemoglobin": {"g/dl": lambda v: v, "g/l": lambda v: v / 10},
@@ -22,13 +30,46 @@ LAB_UNITS = {  # field -> {unit: converter to canonical unit}
     "systolic_bp": {"mmhg": lambda v: v},
     "alt": {"u/l": lambda v: v},
 }
+LAB_UNITS_INVERSE = {  # field -> {unit: converter from canonical unit back to unit}
+    "hba1c": {"%": lambda v: v, "mmol/mol": hba1c_pct_to_mmol_mol},
+    "fasting_glucose": {"mg/dl": lambda v: v, "mmol/l": lambda v: v / 18.016},
+    "creatinine": {"mg/dl": lambda v: v, "umol/l": lambda v: v * 88.42},
+    "hemoglobin": {"g/dl": lambda v: v, "g/l": lambda v: v * 10},
+}
 SYNONYMS = {
-    "t2dm": "type 2 diabetes", "type ii diabetes": "type 2 diabetes",
-    "type 2 diabetes mellitus": "type 2 diabetes", "t1dm": "type 1 diabetes",
-    "type 1 diabetes mellitus": "type 1 diabetes", "high blood pressure": "hypertension",
+    "t2d": "type 2 diabetes",
+    "t2dm": "type 2 diabetes",
+    "t2 dm": "type 2 diabetes",
+    "dm2": "type 2 diabetes",
+    "dm type 2": "type 2 diabetes",
+    "type 2 dm": "type 2 diabetes",
+    "type ii dm": "type 2 diabetes",
+    "type ii diabetes": "type 2 diabetes",
+    "type 2 diabetes mellitus": "type 2 diabetes",
+    "diabetes type 2": "type 2 diabetes",
+    "diabetes mellitus type 2": "type 2 diabetes",
+    "t1d": "type 1 diabetes",
+    "t1dm": "type 1 diabetes",
+    "t1 dm": "type 1 diabetes",
+    "dm1": "type 1 diabetes",
+    "type 1 dm": "type 1 diabetes",
+    "type i diabetes": "type 1 diabetes",
+    "type 1 diabetes mellitus": "type 1 diabetes",
+    "diabetes type 1": "type 1 diabetes",
+    "diabetes mellitus type 1": "type 1 diabetes",
+    "ckd": "chronic kidney disease",
+    "chronic renal disease": "chronic kidney disease",
+    "htn": "hypertension",
+    "high blood pressure": "hypertension",
+    "essential hypertension": "hypertension",
     "pregnant": "pregnancy", "f": "female", "m": "male",
 }
 TREATMENTS = {"chemotherapy", "radiotherapy", "immunotherapy", "bariatric_surgery", "dialysis", "treatment"}
+_MEDICATION_SUFFIX_RE = re.compile(r"(?:\s+(?:therapy|treatment|use|medication|regimen|agents?))+$")
+_NARRATIVE_QUALIFIER_RE = re.compile(
+    r"\b(?:standard|stable|within|months?|weeks?|prior|regimen|background)\b"
+)
+_NARRATIVE_REASON = "Narrative treatment criterion requires coordinator confirmation against medication history."
 FIELD_ALIASES = {"sex": "gender", "a1c": "hba1c", "glycated_hemoglobin": "hba1c", "medications": "medication",
                  "conditions": "condition", "body_mass_index": "bmi"}
 
@@ -47,21 +88,29 @@ def field_name(f: str) -> str:
     return FIELD_ALIASES.get(f, f)
 
 
+def _is_finite_num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
 def compare(x: float, op: str, v):
     if op == "BETWEEN":
+        if not (isinstance(v, list) and len(v) == 2 and all(_is_finite_num(i) for i in v)):
+            return None
         return v[0] <= x <= v[1]
-    if op == "GREATER_THAN":
-        return x > v
-    if op == "GREATER_OR_EQUAL":
-        return x >= v
-    if op == "LESS_THAN":
-        return x < v
-    if op == "LESS_OR_EQUAL":
+    if op in ("GREATER_THAN", "GREATER_OR_EQUAL", "LESS_THAN", "LESS_OR_EQUAL"):
+        if not _is_finite_num(v):
+            return None
+        if op == "GREATER_THAN":
+            return x > v
+        if op == "GREATER_OR_EQUAL":
+            return x >= v
+        if op == "LESS_THAN":
+            return x < v
         return x <= v
     values = v if isinstance(v, list) else [v]
     try:
-        hit = any(abs(x - float(i)) < 1e-9 for i in values)
-    except ValueError:
+        hit = any(not isinstance(i, bool) and abs(x - float(i)) < 1e-9 for i in values)
+    except (ValueError, TypeError):
         return None
     if op in ("EQUALS", "IN"):
         return hit
@@ -77,8 +126,69 @@ def _set_result(op, found):
     return (not found) if op in ("NOT_EQUALS", "NOT_IN") else found
 
 
+DURATION_DAYS = {"day": 1.0, "week": 7.0, "month": 30.4375, "year": 365.25}
+
+
 def _window_days(value, unit) -> int:
-    return round(value * {"day": 1, "week": 7, "month": 30.4375, "year": 365.25}[unit.lower().rstrip("s")])
+    return round(value * DURATION_DAYS[unit.lower().rstrip("s")])
+
+
+def _duration_days(value, unit: str | None) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    factor = DURATION_DAYS.get((unit or "").strip().lower().rstrip("s"))
+    if factor is None:
+        return None
+    return float(value) * factor
+
+
+def _patient_diagnosis_duration(patient: dict, as_of: date) -> tuple[float | None, str | None]:
+    """Return (duration_in_days, display_text) from patient duration/date fields."""
+    nested = patient.get("diagnosis_duration")
+    if isinstance(nested, dict):
+        d = _duration_days(nested.get("value"), nested.get("unit"))
+        if d is not None:
+            u = (nested.get("unit") or "").strip()
+            return d, f"{nested.get('value'):g} {u}".strip()
+    for key, unit in (
+        ("diagnosis_duration_months", "months"),
+        ("diagnosis_duration_years", "years"),
+        ("diagnosis_duration_days", "days"),
+    ):
+        val = patient.get(key)
+        if val is not None:
+            d = _duration_days(val, unit)
+            if d is not None:
+                return d, f"{float(val):g} {unit}"
+    for key in ("diagnosed_date", "diagnosis_date"):
+        raw = patient.get(key)
+        if raw:
+            try:
+                dt = date.fromisoformat(str(raw))
+                days = (as_of - dt).days
+                if days >= 0:
+                    months = days / DURATION_DAYS["month"]
+                    return float(days), f"diagnosed {dt.isoformat()} ({months:.1f} months)"
+            except ValueError:
+                return None, None
+    return None, None
+
+
+def _format_duration_phrase(op: str, value, unit: str | None) -> str:
+    u = (unit or "months").strip()
+    if op == "BETWEEN" and isinstance(value, list) and len(value) == 2:
+        lo, hi = value[0], value[1]
+        lo_s = f"{float(lo):g}" if isinstance(lo, (int, float)) else str(lo)
+        hi_s = f"{float(hi):g}" if isinstance(hi, (int, float)) else str(hi)
+        return f"between {lo_s} and {hi_s} {u}"
+    v_s = f"{float(value):g}" if isinstance(value, (int, float)) and not isinstance(value, bool) else str(value)
+    prefix = {
+        "GREATER_OR_EQUAL": "at least",
+        "GREATER_THAN": "more than",
+        "LESS_OR_EQUAL": "at most",
+        "LESS_THAN": "less than",
+    }.get(op, "")
+    return f"{prefix} {v_s} {u}".strip()
 
 
 def _numeric(field, c, patient):
@@ -105,14 +215,36 @@ def _numeric(field, c, patient):
         bad = lab.get("unit") if pu not in table else c.get("unit")
         return None, shown, f"Unknown or missing measurement unit '{bad or ''}' for {field}."
     x = table[pu](raw_val)
-    target = [table[cu](v) for v in value] if isinstance(value, list) else table[cu](value)
+    if isinstance(value, list):
+        if not value or any(not _is_finite_num(v) for v in value):
+            return None, shown, f"Invalid numeric threshold for {field}."
+        target = [table[cu](v) for v in value]
+    else:
+        if not _is_finite_num(value):
+            return None, shown, f"Invalid numeric threshold for {field}."
+        target = table[cu](value)
     if not math.isfinite(x) or (
         any(not math.isfinite(t) for t in target) if isinstance(target, list) else not math.isfinite(target)
     ):
         return None, shown, f"Invalid numeric threshold for {field}."
-    note = None if pu == cu else f"Converted {shown} to {x:.2f} to compare in the same unit basis."
+    if pu == cu:
+        note = None
+    else:
+        inv = LAB_UNITS_INVERSE.get(field, {}).get(cu)
+        if inv is not None:
+            converted = inv(x)
+            cu_label = (c.get("unit") or cu).strip()
+            decimals = 1 if field == "hba1c" else 2
+            note = f"Converted {shown} ≈ {converted:.{decimals}f} {cu_label} to compare on the same unit basis."
+        else:
+            note = f"Converted {shown} to {x:.2f} to compare on the same unit basis."
     cmp_target = [round(t, 6) for t in target] if isinstance(target, list) else round(target, 6)
     return compare(round(x, 6), op, cmp_target), shown, note
+
+
+def _norm_medication_target(target) -> str:
+    t = norm(target)
+    return _MEDICATION_SUFFIX_RE.sub("", t).strip() or t
 
 
 def _history(field, c, patient, as_of: date):
@@ -127,7 +259,13 @@ def _history(field, c, patient, as_of: date):
         entries = patient.get("treatments") or []
         complete = patient.get("treatments_complete", False)
         target = (c.get("target") if timed else value) if field == "treatment" else field
-    targets = [norm(t) for t in (target if isinstance(target, list) else [target]) if t not in (None, "")]
+    raw_targets = [norm(t) for t in (target if isinstance(target, list) else [target]) if t not in (None, "")]
+    has_narrative_target = any(
+        len(rt.split()) > 3 or bool(_NARRATIVE_QUALIFIER_RE.search(rt))
+        for rt in raw_targets
+    )
+    norm_target = _norm_medication_target if field == "medication" else norm
+    targets = [norm_target(t) for t in raw_targets]
     if not targets:
         return None, "Not evaluated", "The criterion does not name which medication or treatment."
     def names(e):
@@ -171,6 +309,8 @@ def _history(field, c, patient, as_of: date):
                     return True, shown, None
         if undated:
             return None, shown, "A relevant entry has no date, so the time window cannot be checked."
+        if not hits and has_narrative_target:
+            return None, shown, _NARRATIVE_REASON
         if not complete:
             return None, shown, "History is not marked complete."
         if unclassified:
@@ -178,11 +318,13 @@ def _history(field, c, patient, as_of: date):
         return False, shown, None
 
     if op not in ("IN", "NOT_IN", "EQUALS", "NOT_EQUALS"):
-        return None, shown, f"Operator {op} is not supported for {field}."
+        return None, shown, "Manual coordinator check needed against medical records."
+    if not hits and has_narrative_target:
+        return None, shown, _NARRATIVE_REASON
     if field == "medication":  # untimed medication rules refer to current use
         if any(e.get("status") == "current" for e in hits):
             found = True
-        elif any(e.get("status", "unknown") == "unknown" for e in hits):
+        elif any((e.get("status") or "unknown") == "unknown" for e in hits):
             return None, shown, "It is not recorded whether this medication is still being taken."
         elif unclassified:
             return None, shown, f"No drug class recorded for {', '.join(unclassified)}."
@@ -197,23 +339,52 @@ def predicate(c: dict, patient: dict, as_of: date):
     """Return (value, patient_data_text, note). value is True/False/None."""
     field, op, value = field_name(c["field"]), c["operator"], c.get("value")
     if op == "UNSUPPORTED":
-        return None, "Not evaluated", "Unsupported criterion: needs a qualified reviewer."
+        return None, "Not evaluated", "Manual coordinator check needed against medical records."
     if field == "age" or field in LAB_UNITS:
         if op in ("WITHIN", "NOT_WITHIN"):
-            return None, "Not evaluated", "Time windows are not supported for this field."
+            return None, "Not evaluated", "Manual coordinator check needed — confirm measurement timing in source records."
         return _numeric(field, c, patient)
     if field == "gender":
         g = patient.get("gender")
         if not g:
             return None, "Missing", "Gender is not recorded."
         if op not in ("EQUALS", "NOT_EQUALS", "IN", "NOT_IN"):
-            return None, g, f"Operator {op} is not supported for gender."
-        values = value if isinstance(value, list) else [value]
-        return _set_result(op, norm(g) in [norm(v) for v in values]), g, None
+            return None, g, "Manual coordinator check needed against medical records."
+        values = [norm(v) for v in (value if isinstance(value, list) else [value]) if v not in (None, "")]
+        values = [v for v in values if v]
+        if not values:
+            return None, g, "The criterion does not specify a gender value."
+        return _set_result(op, norm(g) in values), g, None
     if field in ("diagnosis", "condition"):
+        if field == "diagnosis" and op in ("GREATER_THAN", "GREATER_OR_EQUAL", "LESS_THAN", "LESS_OR_EQUAL", "BETWEEN"):
+            unit = c.get("unit")
+            if op == "BETWEEN":
+                if not isinstance(value, list) or len(value) != 2:
+                    return None, "Not recorded", "Manual coordinator check needed against medical records."
+                thr = [_duration_days(value[0], unit), _duration_days(value[1], unit)]
+                if any(t is None for t in thr):
+                    return None, "Not recorded", "Manual coordinator check needed against medical records."
+                cmp_target = [round(thr[0], 6), round(thr[1], 6)]
+            else:
+                thr_val = _duration_days(value, unit)
+                if thr_val is None:
+                    return None, "Not recorded", "Manual coordinator check needed against medical records."
+                cmp_target = round(thr_val, 6)
+            pt_days, pt_shown = _patient_diagnosis_duration(patient, as_of)
+            if pt_days is None:
+                phrase = _format_duration_phrase(op, value, unit)
+                return None, "Not recorded", f"Diagnosis duration not recorded — confirm {phrase} in source records."
+            matched = compare(round(pt_days, 6), op, cmp_target)
+            note = None if matched is not None else "Manual coordinator check needed against medical records."
+            return matched, pt_shown, note
+        if op in ("WITHIN", "NOT_WITHIN"):
+            return None, "Not recorded", "Manual coordinator check needed — confirm event timing in source records."
         if op not in ("EQUALS", "NOT_EQUALS", "IN", "NOT_IN"):
-            return None, "Not evaluated", f"Operator {op} is not supported for {field}."
-        targets = [norm(v) for v in (value if isinstance(value, list) else [value])]
+            return None, "Not evaluated", "Manual coordinator check needed against medical records."
+        targets = [norm(v) for v in (value if isinstance(value, list) else [value]) if v not in (None, "")]
+        targets = [t for t in targets if t]
+        if not targets:
+            return None, "Not evaluated", "The criterion does not specify a diagnosis or condition."
         dx = patient.get("diagnosis")
         have = [norm(x) for x in ([dx] if dx else [])]
         if field == "condition":
@@ -229,7 +400,7 @@ def predicate(c: dict, patient: dict, as_of: date):
         return _set_result(op, False), shown, None
     if field == "medication" or field in TREATMENTS:
         return _history(field, c, patient, as_of)
-    return None, "Not evaluated", f"Unsupported field '{c['field']}'."
+    return None, "Not evaluated", "Manual coordinator check needed against medical records."
 
 
 def requirement_text(c: dict) -> str:
@@ -336,7 +507,7 @@ def evaluate(criteria: list[dict], patient: dict, as_of: date | None = None) -> 
     for c in criteria:
         verified = c.get("status") == "VERIFIED"
         if not verified:
-            value, shown, note = None, "Not evaluated", "Criterion has not been verified, so it was not executed."
+            value, shown, note = None, "Not evaluated", "Awaiting coordinator verification."
         elif c["id"] in conflicts:
             value, shown, note = None, "Not evaluated", "Conflicts with another verified criterion."
         else:
@@ -344,11 +515,16 @@ def evaluate(criteria: list[dict], patient: dict, as_of: date | None = None) -> 
             # Express NOT_WITHIN in exclusion as the disqualifying predicate ("had it within").
             if c["operator"] == "NOT_WITHIN" and c["kind"] == "inclusion" and value is not None:
                 value = not value
+        is_unsupported = verified and (
+            c["operator"] == "UNSUPPORTED"
+            or field_name(c["field"]) == "other"
+            or bool(note and note.startswith("Manual coordinator check"))
+        )
         rows.append({"criterion_id": c["id"], "kind": c["kind"], "field": c["field"],
                      "requirement": requirement_text(c), "patient_data": shown, "source_text": c["source_text"],
                      "verified": verified, "critical": c.get("critical", True), "note": note,
                      "conflict": c["id"] in conflicts,
-                     "unsupported": bool(note and note.startswith("Unsupported")),
+                     "unsupported": is_unsupported,
                      "group": c.get("group")})
         key = (c["kind"], c.get("group") or c["id"])
         groups.setdefault(key, {"logic": c.get("group_logic", "AND"), "members": []})["members"].append((value, rows[-1]))

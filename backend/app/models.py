@@ -1,6 +1,8 @@
 from datetime import datetime, timezone
-from sqlalchemy import JSON, Boolean, ForeignKey, Integer, String, Text, UniqueConstraint
+
+from sqlalchemy import JSON, Boolean, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+
 from .database import Base
 
 
@@ -17,6 +19,10 @@ class User(Base):
 
 class ClinicalTrial(Base):
     __tablename__ = "clinical_trials"
+    __table_args__ = (
+        Index("ix_clinical_trials_discovered_at", "discovered_at"),
+        Index("ix_clinical_trials_is_sample", "is_sample"),
+    )
     id: Mapped[str] = mapped_column(String, primary_key=True)  # NCT ID or SAMPLE-*
     title: Mapped[str] = mapped_column(Text)
     description: Mapped[str] = mapped_column(Text, default="")
@@ -34,7 +40,7 @@ class ClinicalTrial(Base):
 class TrialCriteria(Base):
     """One immutable version of a trial's structured criteria."""
     __tablename__ = "trial_criteria"
-    __table_args__ = (UniqueConstraint("trial_id", "version"),)
+    __table_args__ = (UniqueConstraint("trial_id", "version", name="uq_trial_criteria_trial_id_version"),)
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     trial_id: Mapped[str] = mapped_column(ForeignKey("clinical_trials.id"))
     version: Mapped[int] = mapped_column(Integer)
@@ -46,6 +52,7 @@ class TrialCriteria(Base):
 
 class PatientProfile(Base):
     __tablename__ = "patient_profiles"
+    __table_args__ = (Index("ix_patient_profiles_is_deleted", "is_deleted"),)
     id: Mapped[str] = mapped_column(String, primary_key=True)
     data: Mapped[dict] = mapped_column(JSON)
     is_deleted: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -55,6 +62,11 @@ class PatientProfile(Base):
 
 class MatchingResult(Base):
     __tablename__ = "matching_results"
+    __table_args__ = (
+        Index("ix_matching_results_trial_patient", "trial_id", "patient_id"),
+        Index("ix_matching_results_patient_id", "patient_id"),
+        Index("ix_matching_results_criteria_id", "criteria_id"),
+    )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     trial_id: Mapped[str] = mapped_column(ForeignKey("clinical_trials.id"))
     patient_id: Mapped[str] = mapped_column(ForeignKey("patient_profiles.id"))
@@ -70,6 +82,7 @@ class MatchingResult(Base):
 
 class CriterionEvaluation(Base):
     __tablename__ = "criterion_evaluations"
+    __table_args__ = (Index("ix_criterion_evaluations_result_id", "result_id"),)
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     result_id: Mapped[int] = mapped_column(ForeignKey("matching_results.id"))
     criterion_id: Mapped[str] = mapped_column(String)
@@ -78,6 +91,10 @@ class CriterionEvaluation(Base):
 
 class HumanReview(Base):
     __tablename__ = "human_reviews"
+    __table_args__ = (
+        Index("ix_human_reviews_result_id", "result_id"),
+        Index("ix_human_reviews_reviewer_id", "reviewer_id"),
+    )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     result_id: Mapped[int] = mapped_column(ForeignKey("matching_results.id"))
     reviewer_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
@@ -107,6 +124,11 @@ class ProtocolVersion(Base):
 
 class AuditLog(Base):
     __tablename__ = "audit_logs"
+    __table_args__ = (
+        Index("ix_audit_logs_trial_id", "trial_id"),
+        Index("ix_audit_logs_patient_id", "patient_id"),
+        Index("ix_audit_logs_module", "module"),
+    )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     timestamp: Mapped[str] = mapped_column(String)
     action: Mapped[str] = mapped_column(String)

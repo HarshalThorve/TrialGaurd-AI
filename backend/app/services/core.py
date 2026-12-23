@@ -1,7 +1,10 @@
 """Shared operations used by both the API and the demo seeder."""
 import hashlib
+
 from fastapi import HTTPException
-from sqlalchemy.orm import Session
+from sqlalchemy import func
+from sqlalchemy.orm import Session, selectinload
+
 from .. import audit, models
 from ..engine.matching import evaluate
 
@@ -24,41 +27,97 @@ def save_criteria(db: Session, trial: models.ClinicalTrial, criteria: list[dict]
     return row
 
 
-def run_matching(db: Session, trial_id: str, patient_ids=None, reviewer_id="R001"):
+def run_matching(
+    db: Session,
+    trial_id: str,
+    patient_ids=None,
+    reviewer_id="R001",
+    *,
+    allow_preliminary: bool = False,
+):
     trial = db.get(models.ClinicalTrial, trial_id)
     if not trial:
         raise HTTPException(404, "Trial not found")
     crit = latest_criteria(db, trial_id)
-    if not crit or not any(c["status"] == "VERIFIED" for c in crit.criteria):
+    has_verified = bool(crit and any(c["status"] == "VERIFIED" for c in crit.criteria))
+    if not crit or (not has_verified and not allow_preliminary):
         raise HTTPException(409, "Verify at least one criterion for this trial before matching.")
     if crit.text_hash != text_hash(trial.eligibility_text):
         raise HTTPException(409, "The trial's eligibility text changed since these criteria were created. "
                                  "Extract and verify them again.")
+    preliminary_mode = not has_verified and allow_preliminary
+    if preliminary_mode:
+        # Evaluate grounded DRAFT rules in memory without mutating persisted TrialCriteria statuses.
+        eval_criteria = [
+            {**c, "status": "VERIFIED"} if c.get("status") == "DRAFT" else dict(c)
+            for c in crit.criteria
+        ]
+        unverified_ids = {
+            c.get("id") or f"C{i + 1}"
+            for i, c in enumerate(crit.criteria)
+            if c.get("status") != "VERIFIED"
+        }
+    else:
+        eval_criteria = crit.criteria
+        unverified_ids = set()
+
     q = db.query(models.PatientProfile).filter_by(is_deleted=False)
     if patient_ids is not None:
         q = q.filter(models.PatientProfile.id.in_(patient_ids))
     results = []
     for p in q.order_by(models.PatientProfile.id):
-        outcome = evaluate(crit.criteria, p.data)
+        outcome = evaluate(eval_criteria, p.data)
+        reasons = list(outcome["reasons"])
+        if preliminary_mode:
+            for e in outcome["evaluations"]:
+                if e["criterion_id"] in unverified_ids:
+                    e["verified"] = False
+                    e["preliminary"] = True
+            flag_note = (
+                f"Preliminary screening: {len(unverified_ids)} rule(s) are not yet human-verified."
+            )
+            if flag_note not in reasons:
+                reasons.append(flag_note)
         res = models.MatchingResult(trial_id=trial_id, patient_id=p.id, criteria_id=crit.id,
-                                    classification=outcome["classification"], reasons=outcome["reasons"],
+                                    classification=outcome["classification"], reasons=reasons,
                                     patient_snapshot={**p.data, "_updated_at": p.updated_at})
         res.evaluations = [models.CriterionEvaluation(criterion_id=e["criterion_id"], detail=e)
                            for e in outcome["evaluations"]]
         db.add(res)
         db.flush()
         results.append(res)
-        audit.log(db, f"Evaluated: {res.classification} (criteria v{crit.version})", "Matching Agent",
-                  trial_id, p.id, reviewer_id)
+        action = (
+            f"Evaluated (preliminary): {res.classification} (criteria v{crit.version}, unverified rules flagged)"
+            if preliminary_mode
+            else f"Evaluated: {res.classification} (criteria v{crit.version})"
+        )
+        audit.log(db, action, "Matching Agent", trial_id, p.id, reviewer_id)
     return results
 
 
-def latest_results(db: Session):
+def latest_results(db: Session, trial_id: str | None = None):
     """Most recent result per (trial, patient), excluding deleted patients."""
-    out = {}
-    q = (db.query(models.MatchingResult).join(models.PatientProfile,
-         models.PatientProfile.id == models.MatchingResult.patient_id)
-         .filter(models.PatientProfile.is_deleted.is_(False)).order_by(models.MatchingResult.id))
-    for r in q:
-        out[(r.trial_id, r.patient_id)] = r
-    return sorted(out.values(), key=lambda r: (r.trial_id, r.patient_id))
+    subq = (
+        db.query(func.max(models.MatchingResult.id).label("max_id"))
+        .join(
+            models.PatientProfile,
+            models.PatientProfile.id == models.MatchingResult.patient_id,
+        )
+        .filter(models.PatientProfile.is_deleted.is_(False))
+    )
+    if trial_id:
+        subq = subq.filter(models.MatchingResult.trial_id == trial_id)
+    latest_ids = subq.group_by(
+        models.MatchingResult.trial_id,
+        models.MatchingResult.patient_id,
+    ).subquery()
+    return (
+        db.query(models.MatchingResult)
+        .join(latest_ids, models.MatchingResult.id == latest_ids.c.max_id)
+        .options(
+            selectinload(models.MatchingResult.reviews),
+            selectinload(models.MatchingResult.criteria),
+        )
+        .order_by(models.MatchingResult.trial_id, models.MatchingResult.patient_id)
+        .all()
+    )

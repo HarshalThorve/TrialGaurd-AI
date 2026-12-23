@@ -4,6 +4,7 @@ import { Eye, Pencil, Plus, Trash2, Upload } from "lucide-react";
 import { api, useApi } from "../api";
 import {
   Badge,
+  Empty,
   Header,
   Loading,
   Modal,
@@ -69,7 +70,7 @@ function Rows({ title, items, onChange, cols, blank }) {
           <button
             type="button"
             aria-label="Remove"
-            className="self-end p-2 text-rose-600"
+            className="self-end p-2 text-[#C05656] hover:text-[#8F3737]"
             onClick={() => onChange(items.filter((_, j) => j !== i))}
           >
             <Trash2 size={16} />
@@ -97,9 +98,11 @@ function Form({ patient, onDone, onClose }) {
     age: d.age ?? "",
     gender: d.gender || "",
     diagnosis: d.diagnosis || "",
-    medical_history: d.medical_history.join(", "),
-    conditions: d.conditions.join(", "),
-    labs: Object.entries(d.labs).map(([name, l]) => ({ name, ...l })),
+    medical_history: (d.medical_history || []).join(", "),
+    conditions: (d.conditions || []).join(", "),
+    labs: Object.entries(d.labs || {}).map(([name, l]) => ({ name, ...l })),
+    medications: d.medications || [],
+    treatments: d.treatments || [],
   });
   const [syntheticOk, setSyntheticOk] = useState(!isNew);
   const [busy, setBusy] = useState(false);
@@ -139,6 +142,8 @@ function Form({ patient, onDone, onClose }) {
       return setError("Every medication entry needs a name, or remove it.");
     if (f.treatments.some((t) => !t.name?.trim()))
       return setError("Every treatment entry needs a name, or remove it.");
+    const cleanId = id.trim();
+    if (!cleanId) return setError("Patient ID is required.");
     setBusy(true);
     setError(null);
     const data = {
@@ -158,10 +163,13 @@ function Form({ patient, onDone, onClose }) {
       treatments: clean(f.treatments),
     };
     try {
-      await api(isNew ? "/patients" : `/patients/${id}`, {
-        method: isNew ? "POST" : "PUT",
-        body: { id, data, synthetic_confirmed: true },
-      });
+      await api(
+        isNew ? "/patients" : `/patients/${encodeURIComponent(cleanId)}`,
+        {
+          method: isNew ? "POST" : "PUT",
+          body: { id: cleanId, data, synthetic_confirmed: true },
+        },
+      );
       onDone();
     } catch (err) {
       setError(err.message);
@@ -278,7 +286,7 @@ function Form({ patient, onDone, onClose }) {
           {complete("medications_complete", "Medication history is complete")}
           {complete("treatments_complete", "Treatment history is complete")}
         </div>
-        <label className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+        <label className="flex items-start gap-2 rounded-lg border border-[#E8D2AE] bg-[#F8F0E3] p-3 text-xs text-[#8C5E1A]">
           <input
             type="checkbox"
             className="mt-0.5"
@@ -312,6 +320,9 @@ export default function Patients() {
   useEffect(() => {
     if (data) setList(data);
   }, [data]);
+  useEffect(() => {
+    if (params.get("new")) setEditing({});
+  }, [params]);
   const rows = data || list;
   const close = () => {
     setEditing(null);
@@ -326,7 +337,7 @@ export default function Patients() {
       return;
     setMsg({});
     try {
-      await api(`/patients/${id}`, { method: "DELETE" });
+      await api(`/patients/${encodeURIComponent(id)}`, { method: "DELETE" });
       reload();
     } catch (e) {
       setMsg({ error: e.message });
@@ -337,10 +348,13 @@ export default function Patients() {
     setMsg({});
     try {
       const r = await api("/patients/import-samples", { method: "POST" });
+      const parts = [];
+      if (r.added) parts.push(`imported ${r.added} new profile(s)`);
+      if (r.updated) parts.push(`backfilled missing baseline labs on ${r.updated} profile(s)`);
       setMsg({
-        ok: r.added
-          ? `Imported ${r.added} sample profiles.`
-          : "All sample profiles are already present (deleted ones stay deleted).",
+        ok: parts.length
+          ? `Sample profiles refreshed: ${parts.join(" and ")}.`
+          : "All sample profiles and baseline labs are already up to date (deleted ones stay deleted).",
       });
       reload();
     } catch (e) {
@@ -360,6 +374,8 @@ export default function Patients() {
         </button>
       </Header>
       <input
+        id="patients-search-input"
+        name="patients_search"
         className="input mb-4"
         aria-label="Search profiles"
         placeholder="Search ID, diagnosis, medication, scenario…"
@@ -369,7 +385,9 @@ export default function Patients() {
       <Notice error>{error || msg.error}</Notice>
       <Notice ok>{msg.ok}</Notice>
       {!rows ? (
-        <Loading />
+        !error && <Loading />
+      ) : !rows.length ? (
+        <Empty>No matching patient profiles.</Empty>
       ) : (
         <Table
           head={[
@@ -383,20 +401,20 @@ export default function Patients() {
           ]}
         >
           {rows.map((p) => (
-            <tr key={p.id} className="hover:bg-slate-50">
-              <td className="td font-medium">{p.id}</td>
-              <td className="td">{p.data.age ?? "—"}</td>
-              <td className="td">{p.data.gender || "—"}</td>
-              <td className="td">{p.data.diagnosis || "—"}</td>
-              <td className="td">
-                {p.data.labs.hba1c ? (
+            <tr key={p.id} className="group hover:bg-[#F0EEE9]/60">
+              <td className="td whitespace-nowrap font-mono font-medium">{p.id}</td>
+              <td className="td whitespace-nowrap">{p.data.age ?? "—"}</td>
+              <td className="td whitespace-nowrap">{p.data.gender || "—"}</td>
+              <td className="td min-w-[140px]">{p.data.diagnosis || "—"}</td>
+              <td className="td whitespace-nowrap">
+                {p.data?.labs?.hba1c ? (
                   `${p.data.labs.hba1c.value} ${p.data.labs.hba1c.unit}`
                 ) : (
                   <Badge tone="UNKNOWN">Missing</Badge>
                 )}
               </td>
-              <td className="td text-slate-500">{p.data.scenario}</td>
-              <td className="td whitespace-nowrap text-right">
+              <td className="td min-w-[180px] text-[#6D6962]">{p.data.scenario}</td>
+              <td className="td sticky right-0 whitespace-nowrap bg-[#FBFBF9] text-right shadow-[-8px_0_12px_-10px_rgba(31,30,28,0.18)] group-hover:bg-[#F0EEE9]">
                 <button
                   aria-label={`View ${p.id}`}
                   className="p-1.5"
@@ -413,7 +431,7 @@ export default function Patients() {
                 </button>
                 <button
                   aria-label={`Delete ${p.id}`}
-                  className="p-1.5 text-rose-600"
+                  className="p-1.5 text-[#C05656] hover:text-[#8F3737]"
                   onClick={() => remove(p.id)}
                 >
                   <Trash2 size={16} />
@@ -457,21 +475,21 @@ export function PatientSummary({ data: d }) {
       {line("Age", d.age)}
       {line("Gender", d.gender)}
       {line("Diagnosis", d.diagnosis)}
-      {line("Conditions", d.conditions.join(", "))}
-      {line("History", d.medical_history.join(", "))}
+      {line("Conditions", (d.conditions || []).join(", "))}
+      {line("History", (d.medical_history || []).join(", "))}
       {line(
         "Labs",
-        Object.entries(d.labs)
+        Object.entries(d.labs || {})
           .map(([n, l]) => `${n}: ${l.value} ${l.unit}`)
           .join("; "),
       )}
       {line(
         "Medications",
-        d.medications.map((m) => `${m.name} (${m.status})`).join("; "),
+        (d.medications || []).map((m) => `${m.name} (${m.status})`).join("; "),
       )}
       {line(
         "Treatments",
-        d.treatments
+        (d.treatments || [])
           .map((t) => `${t.name} (${t.date || "date unknown"})`)
           .join("; "),
       )}

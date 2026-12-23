@@ -1,5 +1,7 @@
 import json
+import re
 import xml.etree.ElementTree as ET
+
 from .. import config
 from .http import ApiUnavailable, fetch
 
@@ -11,13 +13,17 @@ def _text(el) -> str:
 
 
 def parse_articles(xml: str) -> list[dict]:
+    if re.search(r"<!ENTITY\b", xml, re.IGNORECASE):
+        raise ApiUnavailable("Unreadable PubMed response: XML entity declarations are not permitted.")
     try:
-        root = ET.fromstring(xml)
+        root = ET.fromstring(xml)  # noqa: S314 - custom <!ENTITY declarations rejected above
     except ET.ParseError as exc:
         raise ApiUnavailable(f"Unreadable PubMed response: {exc}") from exc
     out = []
     for art in root.findall(".//PubmedArticle"):
         pmid = _text(art.find(".//MedlineCitation/PMID"))
+        if not pmid:
+            continue
         abstract = "\n".join((f"{a.get('Label')}: " if a.get("Label") else "") + _text(a)
                              for a in art.findall(".//Abstract/AbstractText"))
         authors = [f"{_text(a.find('LastName'))} {_text(a.find('Initials'))}".strip()
@@ -37,7 +43,11 @@ def search(query: str, limit: int = 8) -> dict:
         common["api_key"] = config.ncbi_key()
     raw = fetch(f"{BASE}/esearch.fcgi", {**common, "db": "pubmed", "term": query, "retmax": limit,
                                         "retmode": "json", "sort": "relevance"})
-    ids = json.loads(raw).get("esearchresult", {}).get("idlist", [])
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ApiUnavailable(f"Unreadable PubMed search response: {exc}") from exc
+    ids = parsed.get("esearchresult", {}).get("idlist", []) if isinstance(parsed, dict) else []
     if not ids:
         return {"articles": []}
     xml = fetch(f"{BASE}/efetch.fcgi", {**common, "db": "pubmed", "id": ",".join(ids), "retmode": "xml"})

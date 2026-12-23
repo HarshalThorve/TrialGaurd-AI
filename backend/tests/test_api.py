@@ -184,3 +184,55 @@ def test_audit_tamper_detection(client):
         row.action = "tampered"
         db.commit()
     assert client.get("/api/audit/verify").json()["valid"] is False
+
+
+def test_ctgov_sparse_fields_and_invalid_json_handled(client, monkeypatch):
+    sparse = {
+        "protocolSection": {
+            "identificationModule": {"nctId": "NCT99999999", "briefTitle": None},
+            "statusModule": {"overallStatus": None},
+            "designModule": {"phases": None},
+            "descriptionModule": {"briefSummary": None},
+            "sponsorCollaboratorsModule": None,
+            "conditionsModule": {"conditions": None},
+            "contactsLocationsModule": {"locations": None},
+            "eligibilityModule": {"eligibilityCriteria": None},
+        }
+    }
+    parsed = ctgov.parse_study(sparse)
+    assert parsed["id"] == "NCT99999999"
+    assert parsed["phase"] == "NA"
+    assert parsed["status"] == "UNKNOWN"
+    assert parsed["conditions"] == []
+    assert parsed["locations"] == []
+
+    monkeypatch.setattr(ctgov, "fetch", lambda url, params: "<html>bad gateway</html>")
+    res = client.get("/api/trials/search?condition=diabetes")
+    assert res.status_code == 200
+    assert res.json()["source"] == "sample"
+
+
+def test_pubmed_invalid_json_and_empty_pmid_handled(client, monkeypatch):
+    xml = (
+        "<PubmedArticleSet>"
+        "<PubmedArticle><MedlineCitation><PMID></PMID>"
+        "<Article><ArticleTitle>Blank</ArticleTitle></Article></MedlineCitation></PubmedArticle>"
+        "<PubmedArticle><MedlineCitation><PMID>777777</PMID>"
+        "<Article><ArticleTitle>Valid</ArticleTitle></Article></MedlineCitation></PubmedArticle>"
+        "</PubmedArticleSet>"
+    )
+    articles = pubmed.parse_articles(xml)
+    assert [a["pmid"] for a in articles] == ["777777"]
+
+    monkeypatch.setattr(pubmed, "fetch", lambda url, params: "not-json")
+    res = client.get("/api/research/search?q=diabetes-badjson")
+    assert res.status_code == 200
+    assert res.json()["source"] == "sample"
+
+
+def test_protocol_compare_rejects_blank_fields(client):
+    assert client.post("/api/protocols/compare", json={"name": "   ", "text_a": "A", "text_b": "B"}).status_code == 422
+    assert client.post("/api/protocols/compare", json={"name": "Ok", "text_a": "   ", "text_b": "B"}).status_code == 422
+    res = client.post("/api/protocols/compare", json={"name": "  Trimmed  ", "text_a": "Age 18 to 60", "text_b": "Age 18 to 65"})
+    assert res.status_code == 201
+    assert res.json()["name"] == "Trimmed"

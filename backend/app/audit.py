@@ -2,14 +2,26 @@ import hashlib
 import json
 import logging
 import threading
+
+from sqlalchemy import text
 from sqlalchemy.orm import Session
+
 from .models import AuditLog, now
 
 logger = logging.getLogger(__name__)
 GENESIS = "0" * 64
-# NOTE: Single-process lock only. Phase 3 (PostgreSQL) will replace this with DB advisory locks & append-only triggers.
+# In-process thread lock for SQLite + local serialization; PostgreSQL also acquires
+# a transaction-scoped advisory lock (`pg_advisory_xact_lock`) inside `log()`.
 _lock = threading.Lock()
+_AUDIT_ADVISORY_LOCK_KEY = 6076500192843082068
 FIELDS = ("timestamp", "action", "module", "trial_id", "patient_id", "reviewer_id", "details", "prev_hash")
+
+
+def _acquire_audit_lock(db: Session) -> None:
+    """Serialize concurrent PostgreSQL audit-chain appends within the current transaction."""
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _AUDIT_ADVISORY_LOCK_KEY})
 
 
 def compute_hash(entry: AuditLog) -> str:
@@ -21,6 +33,7 @@ def log(db: Session, action: str, module: str, trial_id=None, patient_id=None, r
     """Append a hash-linked event and commit it together with the pending changes."""
     with _lock:
         try:
+            _acquire_audit_lock(db)
             last = db.query(AuditLog).order_by(AuditLog.id.desc()).first()
             entry = AuditLog(timestamp=now(), action=action, module=module, trial_id=trial_id,
                              patient_id=patient_id, reviewer_id=reviewer_id, details=str(details or ""),
