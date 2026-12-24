@@ -28,13 +28,34 @@ LAB_UNITS = {  # field -> {unit: converter to canonical unit}
     "egfr": {"ml/min/1.73m2": lambda v: v},
     "bmi": {"kg/m2": lambda v: v},
     "systolic_bp": {"mmhg": lambda v: v},
+    "diastolic_bp": {"mmhg": lambda v: v},
     "alt": {"u/l": lambda v: v},
+    "ast": {"u/l": lambda v: v},
+    "triglycerides": {"mg/dl": lambda v: v, "mmol/l": lambda v: v * 88.57},
+    "ldl": {"mg/dl": lambda v: v, "mmol/l": lambda v: v * 38.67},
+    "lvef": {"%": lambda v: v, "percent": lambda v: v},
+    "nt_probnp": {"pg/ml": lambda v: v, "ng/l": lambda v: v},
+    "nyha_class": {"": lambda v: v, "class": lambda v: v},
+    "heart_rate": {"bpm": lambda v: v, "beats/min": lambda v: v},
+    "fev1_pct": {"%": lambda v: v, "%predicted": lambda v: v, "%_predicted": lambda v: v, "percent": lambda v: v},
+    "eosinophils": {
+        "cells/ul": lambda v: v,
+        "/ul": lambda v: v,
+        "cells/mm3": lambda v: v,
+        "10e9/l": lambda v: v * 1000,
+        "x109/l": lambda v: v * 1000,
+        "109/l": lambda v: v * 1000,
+    },
+    "smoking_pack_years": {"pack-years": lambda v: v, "pack_years": lambda v: v, "packyears": lambda v: v, "years": lambda v: v, "": lambda v: v},
 }
 LAB_UNITS_INVERSE = {  # field -> {unit: converter from canonical unit back to unit}
     "hba1c": {"%": lambda v: v, "mmol/mol": hba1c_pct_to_mmol_mol},
     "fasting_glucose": {"mg/dl": lambda v: v, "mmol/l": lambda v: v / 18.016},
     "creatinine": {"mg/dl": lambda v: v, "umol/l": lambda v: v * 88.42},
     "hemoglobin": {"g/dl": lambda v: v, "g/l": lambda v: v * 10},
+    "triglycerides": {"mg/dl": lambda v: v, "mmol/l": lambda v: v / 88.57},
+    "ldl": {"mg/dl": lambda v: v, "mmol/l": lambda v: v / 38.67},
+    "eosinophils": {"cells/ul": lambda v: v, "10e9/l": lambda v: v / 1000, "x109/l": lambda v: v / 1000, "109/l": lambda v: v / 1000},
 }
 SYNONYMS = {
     "t2d": "type 2 diabetes",
@@ -62,6 +83,27 @@ SYNONYMS = {
     "htn": "hypertension",
     "high blood pressure": "hypertension",
     "essential hypertension": "hypertension",
+    "hf": "heart failure",
+    "chf": "heart failure",
+    "congestive heart failure": "heart failure",
+    "cardiac failure": "heart failure",
+    "chronic heart failure": "heart failure",
+    "heart failure with reduced ejection fraction": "hfref",
+    "heart failure with preserved ejection fraction": "hfpef",
+    "nafld": "masld",
+    "mash": "masld",
+    "nash": "masld",
+    "fatty liver": "masld",
+    "non-alcoholic fatty liver disease": "masld",
+    "nonalcoholic fatty liver disease": "masld",
+    "metabolic dysfunction-associated steatotic liver disease": "masld",
+    "chronic obstructive pulmonary disease": "copd",
+    "bronchial asthma": "asthma",
+    "afib": "atrial fibrillation",
+    "a-fib": "atrial fibrillation",
+    "hyperlipidemia": "dyslipidemia",
+    "hypercholesterolemia": "dyslipidemia",
+    "high cholesterol": "dyslipidemia",
     "pregnant": "pregnancy", "f": "female", "m": "male",
 }
 TREATMENTS = {"chemotherapy", "radiotherapy", "immunotherapy", "bariatric_surgery", "dialysis", "treatment"}
@@ -70,8 +112,209 @@ _NARRATIVE_QUALIFIER_RE = re.compile(
     r"\b(?:standard|stable|within|months?|weeks?|prior|regimen|background)\b"
 )
 _NARRATIVE_REASON = "Narrative treatment criterion requires coordinator confirmation against medication history."
-FIELD_ALIASES = {"sex": "gender", "a1c": "hba1c", "glycated_hemoglobin": "hba1c", "medications": "medication",
-                 "conditions": "condition", "body_mass_index": "bmi"}
+FIELD_ALIASES = {
+    "sex": "gender",
+    "a1c": "hba1c",
+    "glycated_hemoglobin": "hba1c",
+    "medications": "medication",
+    "conditions": "condition",
+    "body_mass_index": "bmi",
+    "sbp": "systolic_bp",
+    "dbp": "diastolic_bp",
+    "diastolic_blood_pressure": "diastolic_bp",
+    "systolic_blood_pressure": "systolic_bp",
+    "ef": "lvef",
+    "ejection_fraction": "lvef",
+    "left_ventricular_ejection_fraction": "lvef",
+    "nt-probnp": "nt_probnp",
+    "ntprobnp": "nt_probnp",
+    "nyha": "nyha_class",
+    "ldl_cholesterol": "ldl",
+    "ldl_c": "ldl",
+    "hr": "heart_rate",
+    "pulse": "heart_rate",
+    "tg": "triglycerides",
+    "trigs": "triglycerides",
+    "fev1": "fev1_pct",
+    "fev1_percent": "fev1_pct",
+    "blood_eosinophils": "eosinophils",
+    "eos": "eosinophils",
+    "eosinophil_count": "eosinophils",
+    "pack_years": "smoking_pack_years",
+    "smoking_history": "smoking_pack_years",
+}
+
+_AGE_STR_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(years?|yrs?|months?|mos?|weeks?|wks?|days?)\s*$", re.IGNORECASE)
+
+
+def parse_age_to_years(raw: str | None) -> tuple[float | None, str | None]:
+    """Parse ClinicalTrials.gov age strings (Years, Months, Weeks, Days) to numeric years."""
+    text = str(raw or "").strip()
+    if not text or text.upper() in ("N/A", "NA", "NONE"):
+        return None, None
+    m = _AGE_STR_RE.match(text)
+    if not m:
+        return None, None
+    val = float(m.group(1))
+    unit = m.group(2).lower()
+    if unit.startswith("y"):
+        return val, text
+    if unit.startswith("mo"):
+        return round(val / 12.0, 4), text
+    if unit.startswith("w"):
+        return round(val / 52.1775, 4), text
+    return round(val / 365.25, 4), text
+
+
+def build_structured_criteria(
+    eligibility_metadata: dict | None,
+    existing_criteria: list[dict] | None = None,
+) -> list[dict]:
+    """Build always-VERIFIED deterministic hard rules from ClinicalTrials.gov eligibilityModule."""
+    if not isinstance(eligibility_metadata, dict) or not eligibility_metadata:
+        return []
+    existing_ids = {c.get("id") for c in (existing_criteria or []) if isinstance(c, dict)}
+    min_yr, min_label = parse_age_to_years(eligibility_metadata.get("minimum_age"))
+    max_yr, max_label = parse_age_to_years(eligibility_metadata.get("maximum_age"))
+    std_ages = [str(a).strip().upper() for a in (eligibility_metadata.get("std_ages") or []) if str(a).strip()]
+    sex = str(eligibility_metadata.get("sex") or "").strip().upper()
+
+    is_pediatric_only = (max_yr is not None and max_yr < 18.0) or std_ages == ["CHILD"]
+    is_adult_only = (min_yr is not None and min_yr >= 18.0 and "CHILD" not in std_ages)
+    is_older_only = std_ages == ["OLDER_ADULT"]
+
+    rules: list[dict] = []
+    if min_yr is not None and "STRUCT_AGE_MIN" not in existing_ids:
+        age_hint = " (Adults only)" if is_adult_only else (" (Older adults only)" if is_older_only else "")
+        rules.append({
+            "id": "STRUCT_AGE_MIN",
+            "kind": "inclusion",
+            "field": "age",
+            "operator": "GREATER_OR_EQUAL",
+            "value": min_yr,
+            "unit": "years",
+            "source_text": f"ClinicalTrials.gov structured minimumAge: {min_label}{age_hint}",
+            "status": "VERIFIED",
+            "critical": True,
+            "group": None,
+            "group_logic": "AND",
+            "note": None,
+            "structured": True,
+            "structured_label": f"{min_label}{age_hint}",
+            "source": "eligibilityModule",
+        })
+    if max_yr is not None and "STRUCT_AGE_MAX" not in existing_ids:
+        age_hint = " (Pediatric only)" if is_pediatric_only else ""
+        rules.append({
+            "id": "STRUCT_AGE_MAX",
+            "kind": "inclusion",
+            "field": "age",
+            "operator": "LESS_OR_EQUAL",
+            "value": max_yr,
+            "unit": "years",
+            "source_text": f"ClinicalTrials.gov structured maximumAge: {max_label}{age_hint}",
+            "status": "VERIFIED",
+            "critical": True,
+            "group": None,
+            "group_logic": "AND",
+            "note": None,
+            "structured": True,
+            "structured_label": f"{max_label}{age_hint}",
+            "source": "eligibilityModule",
+        })
+    if min_yr is None and max_yr is None and std_ages and "STRUCT_AGE_STD" not in existing_ids:
+        std_set = set(std_ages)
+        if std_set == {"CHILD"}:
+            rules.append({
+                "id": "STRUCT_AGE_STD",
+                "kind": "inclusion",
+                "field": "age",
+                "operator": "LESS_OR_EQUAL",
+                "value": 17.0,
+                "unit": "years",
+                "source_text": "ClinicalTrials.gov structured stdAges: CHILD (Pediatric only)",
+                "status": "VERIFIED",
+                "critical": True,
+                "group": None,
+                "group_logic": "AND",
+                "note": None,
+                "structured": True,
+                "structured_label": "17 Years (Pediatric only)",
+                "source": "eligibilityModule",
+            })
+        elif std_set == {"ADULT"}:
+            rules.append({
+                "id": "STRUCT_AGE_STD",
+                "kind": "inclusion",
+                "field": "age",
+                "operator": "BETWEEN",
+                "value": [18.0, 64.0],
+                "unit": "years",
+                "source_text": "ClinicalTrials.gov structured stdAges: ADULT (18–64 years)",
+                "status": "VERIFIED",
+                "critical": True,
+                "group": None,
+                "group_logic": "AND",
+                "note": None,
+                "structured": True,
+                "structured_label": "18–64 Years (Adults only)",
+                "source": "eligibilityModule",
+            })
+        elif std_set == {"OLDER_ADULT"}:
+            rules.append({
+                "id": "STRUCT_AGE_STD",
+                "kind": "inclusion",
+                "field": "age",
+                "operator": "GREATER_OR_EQUAL",
+                "value": 65.0,
+                "unit": "years",
+                "source_text": "ClinicalTrials.gov structured stdAges: OLDER_ADULT (65+ years)",
+                "status": "VERIFIED",
+                "critical": True,
+                "group": None,
+                "group_logic": "AND",
+                "note": None,
+                "structured": True,
+                "structured_label": "65 Years (Older adults only)",
+                "source": "eligibilityModule",
+            })
+        elif std_set == {"ADULT", "OLDER_ADULT"}:
+            rules.append({
+                "id": "STRUCT_AGE_STD",
+                "kind": "inclusion",
+                "field": "age",
+                "operator": "GREATER_OR_EQUAL",
+                "value": 18.0,
+                "unit": "years",
+                "source_text": "ClinicalTrials.gov structured stdAges: ADULT, OLDER_ADULT (Adults only)",
+                "status": "VERIFIED",
+                "critical": True,
+                "group": None,
+                "group_logic": "AND",
+                "note": None,
+                "structured": True,
+                "structured_label": "18 Years (Adults only)",
+                "source": "eligibilityModule",
+            })
+    if sex in ("FEMALE", "MALE") and "STRUCT_SEX" not in existing_ids:
+        rules.append({
+            "id": "STRUCT_SEX",
+            "kind": "inclusion",
+            "field": "gender",
+            "operator": "EQUALS",
+            "value": sex.title(),
+            "unit": None,
+            "source_text": f"ClinicalTrials.gov structured sex: {sex}",
+            "status": "VERIFIED",
+            "critical": True,
+            "group": None,
+            "group_logic": "AND",
+            "note": None,
+            "structured": True,
+            "structured_label": sex,
+            "source": "eligibilityModule",
+        })
+    return rules
 
 
 def norm(s) -> str:
@@ -201,7 +444,17 @@ def _numeric(field, c, patient):
             return None, str(x), "Age value is invalid."
         if unit not in ("", "year", "years"):
             return None, f"{x} years", f"Unknown age unit '{c.get('unit')}'."
-        return compare(x, op, value), f"{x} years", None
+        matched = compare(x, op, value)
+        note = None
+        if matched is False and c.get("structured"):
+            lbl = c.get("structured_label") or f"{value:g} years"
+            if op == "LESS_OR_EQUAL":
+                note = f"Patient age {x:g} exceeds trial maximumAge of {lbl}."
+            elif op == "GREATER_OR_EQUAL":
+                note = f"Patient age {x:g} is below trial minimumAge of {lbl}."
+            elif op == "BETWEEN" and isinstance(value, list) and len(value) == 2:
+                note = f"Patient age {x:g} is outside trial structured age range {lbl}."
+        return matched, f"{x} years", note
     lab = (patient.get("labs") or {}).get(field)
     if not lab:
         return None, "Missing", f"No {field} result in the profile."
@@ -335,6 +588,74 @@ def _history(field, c, patient, as_of: date):
     return _set_result(op, found), shown, None if found is not None else "History is not marked complete."
 
 
+_ANTIHYPERTENSIVE_CLASSES = frozenset({
+    "ace inhibitor",
+    "arb",
+    "arni",
+    "beta blocker",
+    "calcium channel blocker",
+    "ccb",
+    "thiazide",
+    "diuretic",
+    "loop diuretic",
+    "mra",
+    "antihypertensive",
+    "mineralocorticoid receptor antagonist",
+})
+_ANTIHYPERTENSIVE_NAMES = (
+    "lisinopril", "enalapril", "ramipril", "benazepril", "perindopril",
+    "losartan", "valsartan", "olmesartan", "candesartan", "irbesartan", "telmisartan",
+    "amlodipine", "nifedipine", "diltiazem", "verapamil", "felodipine",
+    "hydrochlorothiazide", "hctz", "chlorthalidone", "indapamide",
+    "metoprolol", "carvedilol", "bisoprolol", "atenolol", "nebivolol", "propranolol",
+    "furosemide", "torsemide", "bumetanide",
+    "spironolactone", "eplerenone", "sacubitril", "hydralazine", "clonidine", "doxazosin",
+)
+
+
+def _antihypertensive_status(patient: dict) -> bool | None:
+    """Return True if currently on antihypertensives, False if confirmed untreated, None if unknown."""
+    meds = patient.get("medications") or []
+    has_unknown_status = False
+    for m in meds:
+        if not isinstance(m, dict):
+            continue
+        name = norm(m.get("name") or "")
+        cls = norm(m.get("drug_class") or "")
+        status = (m.get("status") or "unknown").strip().lower()
+        is_htn_med = cls in _ANTIHYPERTENSIVE_CLASSES or any(tok in name for tok in _ANTIHYPERTENSIVE_NAMES)
+        if is_htn_med:
+            if status == "current":
+                return True
+            if status == "unknown":
+                has_unknown_status = True
+    if has_unknown_status or not patient.get("medications_complete", False):
+        return None
+    return False
+
+
+def _bp_condition_qualifier(c: dict) -> str | None:
+    """Identify conditional antihypertensive qualifiers attached to BP exclusion rules."""
+    qual = str(c.get("condition_qualifier") or "").strip().lower()
+    if qual in ("on_antihypertensive", "untreated", "ambiguous"):
+        return qual
+    grp = str(c.get("group") or "").strip().lower()
+    if "untreated" in grp:
+        return "untreated"
+    if "antihypertensive" in grp or "treated" in grp:
+        return "on_antihypertensive"
+    src = str(c.get("source_text") or "").lower()
+    has_treated = bool(re.search(r"\b(?:while|when)\s+on\s+antihypertensive|\bon\s+antihypertensive|\btreated\b", src))
+    has_untreated = bool(re.search(r"\b(?:if|when)\s+untreated\b|\buntreated\b", src))
+    if has_treated and has_untreated:
+        return "ambiguous"
+    if has_treated:
+        return "on_antihypertensive"
+    if has_untreated:
+        return "untreated"
+    return None
+
+
 def predicate(c: dict, patient: dict, as_of: date):
     """Return (value, patient_data_text, note). value is True/False/None."""
     field, op, value = field_name(c["field"]), c["operator"], c.get("value")
@@ -343,6 +664,20 @@ def predicate(c: dict, patient: dict, as_of: date):
     if field == "age" or field in LAB_UNITS:
         if op in ("WITHIN", "NOT_WITHIN"):
             return None, "Not evaluated", "Manual coordinator check needed — confirm measurement timing in source records."
+        if field in ("systolic_bp", "diastolic_bp"):
+            qual = _bp_condition_qualifier(c)
+            if qual == "ambiguous":
+                return None, "Not evaluated", "Manual coordinator check needed — BP exclusion depends on antihypertensive status."
+            if qual in ("on_antihypertensive", "untreated"):
+                on_htn = _antihypertensive_status(patient)
+                lab = (patient.get("labs") or {}).get(field)
+                shown = f"{lab.get('value')} {lab.get('unit', '')}".strip() if isinstance(lab, dict) else "Missing"
+                if on_htn is None:
+                    return None, shown, "Manual coordinator check needed — confirm antihypertensive medication status."
+                if qual == "on_antihypertensive" and not on_htn:
+                    return False, shown, "Not on antihypertensives — treated BP threshold does not apply."
+                if qual == "untreated" and on_htn:
+                    return False, shown, "On antihypertensives — untreated BP threshold does not apply."
         return _numeric(field, c, patient)
     if field == "gender":
         g = patient.get("gender")
@@ -354,7 +689,12 @@ def predicate(c: dict, patient: dict, as_of: date):
         values = [v for v in values if v]
         if not values:
             return None, g, "The criterion does not specify a gender value."
-        return _set_result(op, norm(g) in values), g, None
+        matched = _set_result(op, norm(g) in values)
+        note = None
+        if matched is False and c.get("structured"):
+            lbl = c.get("structured_label") or str(value)
+            note = f"Patient sex {g} does not meet trial sex requirement ({lbl} only)."
+        return matched, g, note
     if field in ("diagnosis", "condition"):
         if field == "diagnosis" and op in ("GREATER_THAN", "GREATER_OR_EQUAL", "LESS_THAN", "LESS_OR_EQUAL", "BETWEEN"):
             unit = c.get("unit")
@@ -389,6 +729,9 @@ def predicate(c: dict, patient: dict, as_of: date):
         have = [norm(x) for x in ([dx] if dx else [])]
         if field == "condition":
             have += [norm(x) for x in (patient.get("conditions") or []) + (patient.get("medical_history") or [])]
+        # Treat HFrEF/HFpEF subtypes as matching a parent Heart Failure diagnosis requirement.
+        if field == "diagnosis" and any(h in ("hfref", "hfpef") for h in have) and "heart failure" in targets:
+            return _set_result(op, True), ", ".join(have) or "None recorded", None
         shown = ", ".join(have) or "None recorded"
         if any(t == h for t in targets for h in have):
             return _set_result(op, True), shown, None
@@ -422,7 +765,11 @@ def requirement_text(c: dict) -> str:
         sym = {"GREATER_THAN": ">", "GREATER_OR_EQUAL": "≥", "LESS_THAN": "<", "LESS_OR_EQUAL": "≤",
                "EQUALS": "is", "NOT_EQUALS": "is not", "IN": "one of", "NOT_IN": "none of"}[c["operator"]]
         shown = ", ".join(map(str, v)) if isinstance(v, list) else v
-        text = f"{sym} {shown} {unit}"
+        norm_u = unit.strip().lower().rstrip("s")
+        # Never append stray time-window units to categorical/non-window rules (e.g. "amiloride months").
+        if c["operator"] in ("IN", "NOT_IN", "EQUALS", "NOT_EQUALS") and norm_u in ("day", "week", "month", "year"):
+            unit = ""
+        text = f"{sym} {shown} {unit}".strip()
     return ("Exclude if " if c["kind"] == "exclusion" else "") + f"{c['field']} {text}".strip()
 
 
@@ -496,7 +843,9 @@ def find_conflicts(criteria: list[dict]) -> set[str]:
                 bad.add(ex_id)
     for key in inclusions.keys() & exclusions.keys():
         bad.update({inclusions[key], exclusions[key]})
-    return bad
+    # Never let prose criteria suppress authoritative structured API bounds.
+    struct_ids = {c["id"] for c in criteria if c.get("structured")}
+    return bad - struct_ids
 
 
 def evaluate(criteria: list[dict], patient: dict, as_of: date | None = None) -> dict:
@@ -515,16 +864,20 @@ def evaluate(criteria: list[dict], patient: dict, as_of: date | None = None) -> 
             # Express NOT_WITHIN in exclusion as the disqualifying predicate ("had it within").
             if c["operator"] == "NOT_WITHIN" and c["kind"] == "inclusion" and value is not None:
                 value = not value
+        is_manual_note = bool(note and note.startswith("Manual coordinator check"))
+        if is_manual_note and value is not None:
+            value = None
         is_unsupported = verified and (
             c["operator"] == "UNSUPPORTED"
             or field_name(c["field"]) == "other"
-            or bool(note and note.startswith("Manual coordinator check"))
+            or is_manual_note
         )
         rows.append({"criterion_id": c["id"], "kind": c["kind"], "field": c["field"],
                      "requirement": requirement_text(c), "patient_data": shown, "source_text": c["source_text"],
                      "verified": verified, "critical": c.get("critical", True), "note": note,
                      "conflict": c["id"] in conflicts,
                      "unsupported": is_unsupported,
+                     "structured": bool(c.get("structured")),
                      "group": c.get("group")})
         key = (c["kind"], c.get("group") or c["id"])
         groups.setdefault(key, {"logic": c.get("group_logic", "AND"), "members": []})["members"].append((value, rows[-1]))
@@ -550,6 +903,8 @@ def evaluate(criteria: list[dict], patient: dict, as_of: date | None = None) -> 
                     UNKNOWN: "Cannot be determined"}[own]
             row["explanation"] = f"{verb}: requirement '{row['requirement']}', patient data '{row['patient_data']}'." + (
                 f" {row['note']}" if row["note"] else "")
+            if own == FAIL and row.get("structured") and row["note"]:
+                row["explanation"] = row["note"]
         outcomes.append((result, any(r["critical"] for _, r in g["members"]),
                          any(not r["verified"] for _, r in g["members"]), g["members"]))
 

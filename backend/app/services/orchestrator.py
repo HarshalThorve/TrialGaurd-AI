@@ -29,7 +29,7 @@ from ..schemas import (
     OrchestratorStateOut,
     ReviewIn,
 )
-from . import core, extraction, gemini, workflows
+from . import core, ctgov, extraction, gemini, workflows
 
 MAX_WORKFLOW_RUNS = 200
 
@@ -433,7 +433,7 @@ def reconstruct_state(
         crit_outcome = AgentOutcomeOut(agent="criteria_translator", status="pending")
 
     # Pre-rehydrate persisted mission/cohort payload so Stage 3 reflects DB records after restart
-    mission_payload = _rehydrate_mission_payload(db, trial, telemetry)
+    mission_payload = _rehydrate_mission_payload(db, trial, telemetry, patient_id=eff_patient_id)
 
     # Stage 3: Patient Matching outcome (deterministic Python only)
     matching_dict = None
@@ -1075,14 +1075,15 @@ _GROUNDING_FAILURE_MARKERS = (
 )
 
 
-def _select_top_trial(studies: list[dict]) -> tuple[dict | None, str]:
-    """Select the top recruiting trial, falling back to the first discovered study."""
+def _select_top_trial(studies: list[dict], condition: str = "") -> tuple[dict | None, str]:
+    """Select the highest-ranked recruiting trial relevant to condition, falling back to top ranked."""
     if not studies:
         return None, ""
-    for s in studies:
+    ranked = ctgov.filter_and_rank_studies(studies, condition=condition)
+    for s in ranked:
         if (s.get("status") or "").upper() == "RECRUITING":
             return s, "Top recruiting trial"
-    return studies[0], "First matching trial (no RECRUITING trial returned)"
+    return ranked[0], "First matching trial (no RECRUITING trial returned)"
 
 
 def _grounding_failures(items: list[dict]) -> list[str]:
@@ -1121,7 +1122,11 @@ def _extract_criteria_with_retries(db: Session, trial: models.ClinicalTrial) -> 
             attempts = attempt + 1
             try:
                 raw = gemini.extract_criteria(text)
-                candidate = extraction.parse_ai_json(raw, text)
+                candidate = extraction.parse_ai_json(
+                    raw,
+                    text,
+                    eligibility_metadata=getattr(trial, "eligibility_metadata", None),
+                )
             except gemini.GeminiUnavailable as exc:
                 warnings.append(f"Gemini unavailable: {exc}")
                 break
@@ -1143,7 +1148,7 @@ def _extract_criteria_with_retries(db: Session, trial: models.ClinicalTrial) -> 
         warnings.append("No Gemini API key configured.")
 
     if items is None:
-        items = extraction.rule_extract(text)
+        items = extraction.rule_extract(text, eligibility_metadata=getattr(trial, "eligibility_metadata", None))
         origin = "rules"
         audit.log(db, "Mission fallback to rule_extract", "Central Orchestrator", trial.id)
         warnings.append("Fell back to local deterministic rule_extract (not AI). Preliminary screening proceeds with unverified rules flagged.")
@@ -1194,13 +1199,25 @@ def _build_cohort_payload(db: Session, trial: models.ClinicalTrial, results: lis
     return summary, cohort_rows
 
 
-def _build_verification_checklist(cohort_rows: list[dict], pmids: list[str] | None = None) -> list[dict]:
-    """Build a concise deterministic Coordinator Verification Checklist for NEEDS REVIEW patients."""
+def _build_verification_checklist(
+    cohort_rows: list[dict],
+    pmids: list[str] | None = None,
+    *,
+    patient_id: str | None = None,
+) -> list[dict]:
+    """Build a deterministic Coordinator Verification Checklist.
+
+    When `patient_id` is provided, strictly scopes items to that patient's own
+    evaluations so missing data from another cohort patient never leaks in.
+    """
     grouped: dict[tuple[str, str], dict] = {}
     for row in cohort_rows:
-        if row.get("classification") != "NEEDS REVIEW":
-            continue
         pid = row.get("patient_id")
+        if patient_id is not None:
+            if pid != patient_id:
+                continue
+        elif row.get("classification") != "NEEDS REVIEW":
+            continue
         for ev in row.get("evaluations") or []:
             is_open = ev.get("result") == "UNKNOWN" or not ev.get("verified", True)
             if not is_open:
@@ -1210,18 +1227,30 @@ def _build_verification_checklist(cohort_rows: list[dict], pmids: list[str] | No
             key = (field, requirement)
             if key not in grouped:
                 note = ev.get("note") or "Verify against source chart and trial text."
-                if ev.get("preliminary"):
+                is_unverified = not ev.get("verified", True)
+                is_missing = (
+                    ev.get("result") == "UNKNOWN"
+                    and str(ev.get("patient_data") or "").strip().lower() != "not evaluated"
+                    and not ev.get("unsupported")
+                )
+                if is_unverified and not is_missing:
                     action = f"Verify unverified rule '{requirement}' against eligibility text and confirm {field} value."
+                    status = "UNVERIFIED"
+                elif is_missing:
+                    action = f"Collect or confirm missing {field} data required to evaluate '{requirement}'."
+                    status = "MISSING_DATA"
                 elif ev.get("unsupported"):
                     action = f"Manually review unsupported {field} requirement against full patient history."
+                    status = "MANUAL_CHECK"
                 else:
                     action = f"Collect or confirm missing {field} data required to evaluate '{requirement}'."
+                    status = "MISSING_DATA"
                 grouped[key] = {
                     "criterion_id": ev.get("criterion_id"),
                     "field": field,
                     "kind": ev.get("kind"),
                     "requirement": requirement,
-                    "status": "UNVERIFIED" if not ev.get("verified", True) else "MISSING_DATA",
+                    "status": status,
                     "reason": note,
                     "action": action,
                     "source_text": ev.get("source_text") or "",
@@ -1235,7 +1264,8 @@ def _build_verification_checklist(cohort_rows: list[dict], pmids: list[str] | No
     for entry in grouped.values():
         entry["affected_count"] = len(entry["patient_ids"])
         items.append(entry)
-    items.sort(key=lambda x: (-x["affected_count"], x["field"]))
+    status_rank = {"MISSING_DATA": 0, "UNVERIFIED": 1, "MANUAL_CHECK": 2}
+    items.sort(key=lambda x: (status_rank.get(x["status"], 9), -x["affected_count"], x["field"]))
     return items[:12]
 
 
@@ -1258,6 +1288,8 @@ def _rehydrate_mission_payload(
     db: Session,
     trial: models.ClinicalTrial | None,
     telemetry: dict | None,
+    *,
+    patient_id: str | None = None,
 ) -> dict | None:
     """Return live mission telemetry merged with fresh DB cohort rows and reviews."""
     base = (telemetry or {}).get("mission")
@@ -1268,7 +1300,7 @@ def _rehydrate_mission_payload(
         return None
     summary, cohort_rows = _build_cohort_payload(db, trial, results)
     pmids = (telemetry or {}).get("pmids") or (base or {}).get("pmids") or []
-    checklist = _build_verification_checklist(cohort_rows, pmids)
+    checklist = _build_verification_checklist(cohort_rows, pmids, patient_id=patient_id)
     prelim = any(
         bool(ev.get("preliminary"))
         for r in cohort_rows
@@ -1326,7 +1358,7 @@ def run_mission(db: Session, body: OrchestratorMissionIn) -> OrchestratorStateOu
         audit_module="Central Orchestrator",
     )
     studies = disc.get("studies") or []
-    selected, select_reason = _select_top_trial(studies)
+    selected, select_reason = _select_top_trial(studies, condition=cond)
     if not selected or not selected.get("id"):
         raise HTTPException(
             404,

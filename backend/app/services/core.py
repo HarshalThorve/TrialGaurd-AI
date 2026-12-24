@@ -6,7 +6,8 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session, selectinload
 
 from .. import audit, models
-from ..engine.matching import evaluate
+from ..engine.matching import build_structured_criteria, evaluate
+from .extraction import _clean_medication_value, deduplicate_criteria
 
 
 def text_hash(text: str) -> str:
@@ -58,8 +59,27 @@ def run_matching(
             if c.get("status") != "VERIFIED"
         }
     else:
-        eval_criteria = crit.criteria
+        eval_criteria = [dict(c) for c in crit.criteria]
         unverified_ids = set()
+
+    # Always enforce ClinicalTrials.gov structured eligibility bounds as verified hard rules.
+    trial_meta = getattr(trial, "eligibility_metadata", None)
+    # Clean legacy stray time-window units on categorical medication rules and deduplicate at eval time.
+    cleaned_eval = []
+    for c in eval_criteria:
+        cc = dict(c)
+        if str(cc.get("field") or "").strip().lower() == "medication":
+            if cc.get("value") is not None:
+                cc["value"] = _clean_medication_value(cc["value"])
+            if cc.get("target") is not None:
+                cc["target"] = _clean_medication_value(cc["target"])
+            if str(cc.get("operator") or "").upper() not in ("WITHIN", "NOT_WITHIN") and str(cc.get("unit") or "").strip().lower() in ("day", "days", "week", "weeks", "month", "months", "year", "years"):
+                cc["unit"] = None
+        cleaned_eval.append(cc)
+    eval_criteria = deduplicate_criteria(cleaned_eval, eligibility_metadata=trial_meta)
+    struct_rules = build_structured_criteria(trial_meta, eval_criteria)
+    if struct_rules:
+        eval_criteria = [*struct_rules, *eval_criteria]
 
     q = db.query(models.PatientProfile).filter_by(is_deleted=False)
     if patient_ids is not None:

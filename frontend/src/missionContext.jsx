@@ -318,6 +318,16 @@ const BAR_STEPS = [
 
 const PHASES = ["EARLY_PHASE1", "PHASE1", "PHASE2", "PHASE3", "PHASE4"];
 const STATUSES = ["RECRUITING", "NOT_YET_RECRUITING", "ACTIVE_NOT_RECRUITING", "COMPLETED"];
+export const PRESET_CONDITIONS = [
+  "Type 2 Diabetes",
+  "Heart Failure",
+  "Obesity",
+  "MASLD",
+  "Asthma",
+  "COPD",
+  "Atrial Fibrillation",
+  "Dyslipidemia",
+];
 
 export function TopMissionBar({ health, who, onChangeWho }) {
   const {
@@ -468,6 +478,28 @@ export function TopMissionBar({ health, who, onChangeWho }) {
                       </option>
                     ))}
                   </select>
+                </div>
+                <div>
+                  <div className="label">Quick conditions</div>
+                  <div className="flex flex-wrap gap-1">
+                    {PRESET_CONDITIONS.map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        className={`rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition ${
+                          condition.trim().toLowerCase() === c.toLowerCase()
+                            ? "border-[#2F2D2A] bg-[#2F2D2A] text-[#FBFBF9]"
+                            : "border-[#D6D2C9] bg-[#F0EEE9] text-[#5E5A53] hover:text-[#1F1E1C]"
+                        }`}
+                        onClick={() => {
+                          setCondition(c);
+                          setFiltersOpen(false);
+                        }}
+                      >
+                        {c}
+                      </button>
+                    ))}
+                  </div>
                 </div>
                 <button
                   type="button"

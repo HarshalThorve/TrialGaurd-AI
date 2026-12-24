@@ -361,7 +361,8 @@ def test_enriched_seed_labs_preserve_triage_split_edge_cases_and_safe_backfill(c
         assert by_id["P017"]["labs"]["egfr"]["value"] == 44
         assert by_id["P018"]["labs"]["egfr"]["value"] == 38
         assert by_id["P019"]["labs"]["systolic_bp"]["value"] == 152
-        assert "systolic_bp" not in by_id["P020"]["labs"]
+        assert by_id["P020"]["labs"]["systolic_bp"]["value"] == 142
+        assert by_id["P020"]["labs"]["diastolic_bp"]["value"] == 88
 
         # 3. Safe backfill via import-samples: merges missing baseline keys without overwriting existing values
         p1 = db.get(models.PatientProfile, "P001")
@@ -381,7 +382,8 @@ def test_enriched_seed_labs_preserve_triage_split_edge_cases_and_safe_backfill(c
         assert p1_after["hba1c"]["value"] == 8.9  # existing value preserved
         assert "bmi" in p1_after and "egfr" in p1_after and "fasting_glucose" in p1_after
         assert "bmi" not in db.get(models.PatientProfile, "P003").data["labs"]
-        assert "systolic_bp" not in db.get(models.PatientProfile, "P020").data["labs"]
+        assert db.get(models.PatientProfile, "P020").data["labs"]["systolic_bp"]["value"] == 142
+        assert db.get(models.PatientProfile, "P020").data["labs"]["diastolic_bp"]["value"] == 88
         assert db.query(models.ClinicalTrial).count() == trials_before
         assert db.query(models.AuditLog).count() > audit_before
         assert audit.verify_chain(db)["valid"] is True

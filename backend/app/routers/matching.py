@@ -7,9 +7,10 @@ from sqlalchemy.orm import Session
 
 from .. import models
 from ..database import get_db
-from ..engine.matching import evaluate
+from ..engine.matching import build_structured_criteria, evaluate
 from ..schemas import CustomMatchRequest, CustomParseRequest, MatchRequest, ReviewIn
 from ..services import core, workflows
+from ..services.extraction import _clean_medication_value, deduplicate_criteria
 from ..services.workflows import review_dict
 
 router = APIRouter(prefix="/api", tags=["matching"])
@@ -19,6 +20,15 @@ _KNOWN_CONDITIONS = (
     (r"\b(?:type\s*(?:1|i)\s*diabetes(?:\s*mellitus)?|type\s*(?:1|i)\s*dm|t1dm?|dm\s*1)\b", "Type 1 Diabetes"),
     (r"\b(?:chronic\s+kidney\s+disease|chronic\s+renal\s+disease|ckd)\b", "Chronic Kidney Disease"),
     (r"\b(?:hypertension|high\s+blood\s+pressure|htn)\b", "Hypertension"),
+    (r"\b(?:hfref|heart\s+failure\s+with\s+reduced\s+ejection\s+fraction)\b", "HFrEF"),
+    (r"\b(?:hfpef|heart\s+failure\s+with\s+preserved\s+ejection\s+fraction)\b", "HFpEF"),
+    (r"\b(?:heart\s+failure|congestive\s+heart\s+failure|chf)\b", "Heart Failure"),
+    (r"\b(?:masld|nafld|mash|nash|fatty\s+liver|steatotic\s+liver\s+disease)\b", "MASLD"),
+    (r"\b(?:obesity|obese)\b", "Obesity"),
+    (r"\b(?:copd|chronic\s+obstructive\s+pulmonary\s+disease)\b", "COPD"),
+    (r"\b(?:asthma)\b", "Asthma"),
+    (r"\b(?:atrial\s+fibrillation|afib|a-fib)\b", "Atrial Fibrillation"),
+    (r"\b(?:dyslipidemia|hyperlipidemia|hypercholesterolemia)\b", "Dyslipidemia"),
 )
 
 
@@ -32,6 +42,22 @@ def _infer_drug_class(name: str) -> str:
         return "sglt2 inhibitor"
     if any(k in low for k in ("semaglutide", "liraglutide", "dulaglutide", "glp-1", "glp1")):
         return "glp-1 agonist"
+    if any(k in low for k in ("sacubitril", "entresto", "arni")):
+        return "arni"
+    if any(k in low for k in ("carvedilol", "metoprolol", "bisoprolol", "beta blocker")):
+        return "beta blocker"
+    if any(k in low for k in ("furosemide", "torsemide", "bumetanide", "loop diuretic")):
+        return "loop diuretic"
+    if any(k in low for k in ("apixaban", "rivaroxaban", "warfarin", "edoxaban", "dabigatran", "anticoagulant")):
+        return "anticoagulant"
+    if any(k in low for k in ("budesonide/formoterol", "fluticasone/salmeterol", "ics/laba")):
+        return "ics/laba"
+    if any(k in low for k in ("tiotropium", "umeclidinium", "lama")):
+        return "lama"
+    if any(k in low for k in ("albuterol", "salbutamol", "saba")):
+        return "saba"
+    if any(k in low for k in ("prednisone", "prednisolone", "methylprednisolone", "corticosteroid")):
+        return "corticosteroid"
     if any(k in low for k in ("lisinopril", "enalapril", "ramipril", "ace inhibitor")):
         return "ace inhibitor"
     if any(k in low for k in ("losartan", "valsartan", "olmesartan", "arb")):
@@ -136,8 +162,25 @@ def match_custom(body: CustomMatchRequest, db: Session = Depends(get_db)):
             if c.get("status") != "VERIFIED"
         }
     else:
-        eval_criteria = crit.criteria
+        eval_criteria = [dict(c) for c in crit.criteria]
         unverified_ids = set()
+
+    trial_meta = getattr(trial, "eligibility_metadata", None)
+    cleaned_eval = []
+    for c in eval_criteria:
+        cc = dict(c)
+        if str(cc.get("field") or "").strip().lower() == "medication":
+            if cc.get("value") is not None:
+                cc["value"] = _clean_medication_value(cc["value"])
+            if cc.get("target") is not None:
+                cc["target"] = _clean_medication_value(cc["target"])
+            if str(cc.get("operator") or "").upper() not in ("WITHIN", "NOT_WITHIN") and str(cc.get("unit") or "").strip().lower() in ("day", "days", "week", "weeks", "month", "months", "year", "years"):
+                cc["unit"] = None
+        cleaned_eval.append(cc)
+    eval_criteria = deduplicate_criteria(cleaned_eval, eligibility_metadata=trial_meta)
+    struct_rules = build_structured_criteria(trial_meta, eval_criteria)
+    if struct_rules:
+        eval_criteria = [*struct_rules, *eval_criteria]
 
     p = body.patient
     labs: dict[str, dict] = {}
@@ -145,6 +188,25 @@ def match_custom(body: CustomMatchRequest, db: Session = Depends(get_db)):
         labs["bmi"] = {"value": p.bmi, "unit": "kg/m2"}
     if p.hba1c is not None:
         labs["hba1c"] = {"value": p.hba1c, "unit": p.hba1c_unit}
+    for field_key, unit_label in (
+        ("egfr", "mL/min/1.73m2"),
+        ("systolic_bp", "mmHg"),
+        ("diastolic_bp", "mmHg"),
+        ("lvef", "%"),
+        ("nt_probnp", "pg/mL"),
+        ("nyha_class", ""),
+        ("ldl", "mg/dL"),
+        ("heart_rate", "bpm"),
+        ("alt", "U/L"),
+        ("ast", "U/L"),
+        ("triglycerides", "mg/dL"),
+        ("fev1_pct", "%"),
+        ("eosinophils", "cells/uL"),
+        ("smoking_pack_years", "pack-years"),
+    ):
+        val = getattr(p, field_key, None)
+        if val is not None:
+            labs[field_key] = {"value": val, "unit": unit_label}
 
     meds = [
         {"name": m.strip(), "drug_class": _infer_drug_class(m), "status": "current"}

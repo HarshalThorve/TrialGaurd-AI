@@ -188,6 +188,8 @@ class PatientData(BaseModel):
     medications_complete: bool = False
     treatments_complete: bool = False
     scenario: str = Field(default="", max_length=300)
+    region: str | None = Field(default=None, max_length=100)
+    recorded_month: str | None = Field(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
 
     @field_validator("diagnosis", "scenario")
     @classmethod
@@ -246,6 +248,20 @@ class CustomPatientInput(BaseModel):
     bmi: float | None = Field(default=None, gt=0, le=150)
     hba1c: float | None = Field(default=None, gt=0, le=200)
     hba1c_unit: Literal["%", "mmol/mol"] = "%"
+    egfr: float | None = Field(default=None, ge=0, le=250)
+    systolic_bp: float | None = Field(default=None, ge=40, le=300)
+    diastolic_bp: float | None = Field(default=None, ge=20, le=200)
+    lvef: float | None = Field(default=None, ge=1, le=100)
+    nt_probnp: float | None = Field(default=None, ge=0, le=100_000)
+    nyha_class: int | None = Field(default=None, ge=1, le=4)
+    ldl: float | None = Field(default=None, ge=0, le=1000)
+    heart_rate: float | None = Field(default=None, ge=20, le=300)
+    alt: float | None = Field(default=None, ge=0, le=5000)
+    ast: float | None = Field(default=None, ge=0, le=5000)
+    triglycerides: float | None = Field(default=None, ge=0, le=5000)
+    fev1_pct: float | None = Field(default=None, ge=1, le=200)
+    eosinophils: float | None = Field(default=None, ge=0, le=20_000)
+    smoking_pack_years: float | None = Field(default=None, ge=0, le=200)
     diagnosis_duration_months: float | None = Field(default=None, ge=0, le=1200)
     medications: list[str] = Field(default_factory=list, max_length=100)
     medical_history: list[str] = Field(default_factory=list, max_length=100)
@@ -255,7 +271,24 @@ class CustomPatientInput(BaseModel):
     def clean_condition(cls, v: str) -> str:
         return _non_blank(v, "condition")
 
-    @field_validator("bmi", "hba1c", "diagnosis_duration_months")
+    @field_validator(
+        "bmi",
+        "hba1c",
+        "egfr",
+        "systolic_bp",
+        "diastolic_bp",
+        "lvef",
+        "nt_probnp",
+        "ldl",
+        "heart_rate",
+        "alt",
+        "ast",
+        "triglycerides",
+        "fev1_pct",
+        "eosinophils",
+        "smoking_pack_years",
+        "diagnosis_duration_months",
+    )
     @classmethod
     def finite_optional(cls, v: float | None):
         if v is not None and not math.isfinite(v):

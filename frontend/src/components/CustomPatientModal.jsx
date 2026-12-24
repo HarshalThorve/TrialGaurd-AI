@@ -12,6 +12,17 @@ const EMPTY_FORM = (defaultCondition = "") => ({
   hba1c: "",
   hba1c_unit: "%",
   diagnosis_duration_months: "",
+  egfr: "",
+  lvef: "",
+  nt_probnp: "",
+  nyha_class: "",
+  ldl: "",
+  alt: "",
+  ast: "",
+  triglycerides: "",
+  fev1_pct: "",
+  eosinophils: "",
+  smoking_pack_years: "",
   medications: "",
   medical_history: "",
 });
@@ -27,6 +38,17 @@ function toFormValues(saved, fallbackCondition) {
     hba1c: saved.hba1c ?? "",
     hba1c_unit: saved.hba1c_unit || "%",
     diagnosis_duration_months: saved.diagnosis_duration_months ?? "",
+    egfr: saved.egfr ?? "",
+    lvef: saved.lvef ?? "",
+    nt_probnp: saved.nt_probnp ?? "",
+    nyha_class: saved.nyha_class ?? "",
+    ldl: saved.ldl ?? "",
+    alt: saved.alt ?? "",
+    ast: saved.ast ?? "",
+    triglycerides: saved.triglycerides ?? "",
+    fev1_pct: saved.fev1_pct ?? "",
+    eosinophils: saved.eosinophils ?? "",
+    smoking_pack_years: saved.smoking_pack_years ?? "",
     medications: Array.isArray(saved.medications) ? saved.medications.join(", ") : "",
     medical_history: Array.isArray(saved.medical_history) ? saved.medical_history.join(", ") : "",
   };
@@ -67,7 +89,20 @@ export default function CustomPatientModal({
     if (!open) return;
     const next = toFormValues(initialPatient, defaultCondition);
     setForm(next);
-    setShowExtras(Boolean(next.medications || next.medical_history));
+    setShowExtras(
+      Boolean(
+        next.medications ||
+          next.medical_history ||
+          next.lvef ||
+          next.nt_probnp ||
+          next.nyha_class ||
+          next.fev1_pct ||
+          next.eosinophils ||
+          next.egfr ||
+          next.alt ||
+          next.ldl,
+      ),
+    );
     setError(null);
     setParseNote(null);
   }, [open, initialPatient, defaultCondition]);
@@ -177,6 +212,17 @@ export default function CustomPatientModal({
       hba1c: parseOptionalNumber(form.hba1c),
       hba1c_unit: form.hba1c_unit || "%",
       diagnosis_duration_months: parseOptionalNumber(form.diagnosis_duration_months),
+      egfr: parseOptionalNumber(form.egfr),
+      lvef: parseOptionalNumber(form.lvef),
+      nt_probnp: parseOptionalNumber(form.nt_probnp),
+      nyha_class: parseOptionalNumber(form.nyha_class) !== null ? Math.round(parseOptionalNumber(form.nyha_class)) : null,
+      ldl: parseOptionalNumber(form.ldl),
+      alt: parseOptionalNumber(form.alt),
+      ast: parseOptionalNumber(form.ast),
+      triglycerides: parseOptionalNumber(form.triglycerides),
+      fev1_pct: parseOptionalNumber(form.fev1_pct),
+      eosinophils: parseOptionalNumber(form.eosinophils),
+      smoking_pack_years: parseOptionalNumber(form.smoking_pack_years),
       medications: splitList(form.medications),
       medical_history: splitList(form.medical_history),
     };
@@ -425,38 +471,70 @@ export default function CustomPatientModal({
               className="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold text-[#1F1E1C]"
             >
               <span>
-                Medications &amp; History{" "}
+                Medications, History &amp; Extra Biomarkers{" "}
                 <span className="font-normal text-[#8A867E]">· optional</span>
               </span>
               {showExtras ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
             </button>
             {showExtras && (
-              <div className="grid gap-3 border-t border-[#DBD8D0] p-3.5 sm:grid-cols-2">
-                <div>
-                  <label className="label" htmlFor="cp-meds">
-                    Current medications <span className="font-normal text-[#8A867E]">(comma-separated)</span>
-                  </label>
-                  <input
-                    id="cp-meds"
-                    type="text"
-                    className="input !bg-[#FBFBF9] text-xs"
-                    placeholder="e.g. Metformin, Lisinopril"
-                    value={form.medications}
-                    onChange={set("medications")}
-                  />
+              <div className="space-y-3 border-t border-[#DBD8D0] p-3.5">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="label" htmlFor="cp-meds">
+                      Current medications <span className="font-normal text-[#8A867E]">(comma-separated)</span>
+                    </label>
+                    <input
+                      id="cp-meds"
+                      type="text"
+                      className="input !bg-[#FBFBF9] text-xs"
+                      placeholder="e.g. Metformin, Lisinopril"
+                      value={form.medications}
+                      onChange={set("medications")}
+                    />
+                  </div>
+                  <div>
+                    <label className="label" htmlFor="cp-history">
+                      Medical history <span className="font-normal text-[#8A867E]">(comma-separated)</span>
+                    </label>
+                    <input
+                      id="cp-history"
+                      type="text"
+                      className="input !bg-[#FBFBF9] text-xs"
+                      placeholder="e.g. Hypertension, Appendectomy"
+                      value={form.medical_history}
+                      onChange={set("medical_history")}
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="label" htmlFor="cp-history">
-                    Medical history <span className="font-normal text-[#8A867E]">(comma-separated)</span>
-                  </label>
-                  <input
-                    id="cp-history"
-                    type="text"
-                    className="input !bg-[#FBFBF9] text-xs"
-                    placeholder="e.g. Hypertension, Appendectomy"
-                    value={form.medical_history}
-                    onChange={set("medical_history")}
-                  />
+                <div className="grid gap-2.5 sm:grid-cols-3">
+                  {[
+                    ["lvef", "LVEF (%)", "e.g. 32"],
+                    ["nt_probnp", "NT-proBNP (pg/mL)", "e.g. 1480"],
+                    ["nyha_class", "NYHA class (1–4)", "e.g. 2"],
+                    ["ldl", "LDL (mg/dL)", "e.g. 142"],
+                    ["egfr", "eGFR (mL/min/1.73m²)", "e.g. 68"],
+                    ["alt", "ALT (U/L)", "e.g. 68"],
+                    ["ast", "AST (U/L)", "e.g. 52"],
+                    ["triglycerides", "Triglycerides (mg/dL)", "e.g. 215"],
+                    ["fev1_pct", "FEV1 (% pred)", "e.g. 68"],
+                    ["eosinophils", "Eosinophils (cells/µL)", "e.g. 420"],
+                    ["smoking_pack_years", "Pack-years", "e.g. 10"],
+                  ].map(([k, lbl, ph]) => (
+                    <div key={k}>
+                      <label className="label" htmlFor={`cp-${k}`}>
+                        {lbl}
+                      </label>
+                      <input
+                        id={`cp-${k}`}
+                        type="number"
+                        step="any"
+                        className="input !bg-[#FBFBF9] text-xs tabular-nums"
+                        placeholder={ph}
+                        value={form[k]}
+                        onChange={set(k)}
+                      />
+                    </div>
+                  ))}
                 </div>
               </div>
             )}
@@ -465,7 +543,7 @@ export default function CustomPatientModal({
           {/* Footer */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#EAE6DE] pt-3.5">
             <span className="text-[11px] text-[#8A867E]">
-              Sandbox only — not saved to the 22-patient cohort or audit trail.
+              Sandbox only — not saved to the synthetic cohort or audit trail.
             </span>
             <div className="flex items-center gap-2">
               <button type="button" className="btn-2 text-xs" onClick={onClose}>

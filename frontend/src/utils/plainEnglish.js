@@ -41,20 +41,56 @@ function cleanReasonNote(note) {
   return raw;
 }
 
+const FIELD_LABELS = {
+  bmi: "BMI",
+  lvef: "LVEF",
+  egfr: "eGFR",
+  hba1c: "HbA1c",
+  systolic_bp: "Systolic BP",
+  diastolic_bp: "Diastolic BP",
+  nt_probnp: "NT-proBNP",
+  nyha_class: "NYHA class",
+  ldl: "LDL",
+  alt: "ALT",
+  ast: "AST",
+  triglycerides: "Triglycerides",
+  fasting_glucose: "Fasting glucose",
+  creatinine: "Creatinine",
+  hemoglobin: "Hemoglobin",
+  heart_rate: "Heart rate",
+  fev1_pct: "FEV1 (% predicted)",
+  eosinophils: "Eosinophils",
+  smoking_pack_years: "Smoking pack-years",
+};
+
 function formatFieldLabel(field) {
   const raw = String(field || "").trim();
-  if (!raw || raw.toLowerCase() === "other") return "Manual check";
-  return raw.replace(/_/g, " ");
+  const key = raw.toLowerCase().replace(/\s+/g, "_");
+  if (!raw || key === "other") return "Manual check";
+  if (FIELD_LABELS[key]) return FIELD_LABELS[key];
+  const spaced = raw.replace(/_/g, " ");
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
+
+function prettifyRequirementCasing(req, field) {
+  const rawField = String(field || "").trim();
+  const key = rawField.toLowerCase().replace(/\s+/g, "_");
+  const label = FIELD_LABELS[key];
+  if (!label || !req) return req;
+  const escaped = rawField.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return req.replace(new RegExp(`\\b${escaped}\\b`, "i"), label);
 }
 
 export function formatCriterionDisplay(ev) {
   const rawReq = String(ev?.requirement || "").trim();
   const rawNote = String(ev?.note || "").trim();
   const isOther = String(ev?.field || "").trim().toLowerCase() === "other";
+  const isOtherPlaceholderReq =
+    /^\s*(?:exclude if\s+)?other\s+(?:is|is not|one of|none of|[<>≥≤])/i.test(rawReq) ||
+    /manual assessment required/i.test(rawReq);
   const isOtherLeak =
     isOther ||
-    /\bother\b/i.test(rawReq) ||
-    /manual assessment required/i.test(rawReq) ||
+    isOtherPlaceholderReq ||
     /unsupported field\s*['"]other['"]/i.test(rawNote);
 
   const fieldLabel = formatFieldLabel(ev?.field);
@@ -63,10 +99,12 @@ export function formatCriterionDisplay(ev) {
 
   const requirement = isOtherLeak
     ? snippet || "Manual clinical check"
-    : rawReq || "Criterion check";
+    : prettifyRequirementCasing(rawReq, ev?.field) || "Criterion check";
 
-  const note =
-    isOtherLeak && (!cleanedNote || cleanedNote === rawNote)
+  const isResolved = ev?.result === "PASS" || ev?.result === "FAIL";
+  const note = isResolved
+    ? (/manual coordinator check/i.test(cleanedNote) ? "" : cleanedNote)
+    : isOtherLeak && (!cleanedNote || cleanedNote === rawNote)
       ? "Manual coordinator check needed against medical records."
       : cleanedNote;
 
@@ -86,7 +124,8 @@ export function formatCriterionDisplay(ev) {
       UNVERIFIED_RE.test(explanation) ||
       /is not supported for/i.test(explanation) ||
       /Unsupported field/i.test(explanation) ||
-      /Unsupported criterion/i.test(explanation)
+      /Unsupported criterion/i.test(explanation) ||
+      (isResolved && /manual coordinator check/i.test(explanation))
     ) {
       explanation = `${verbPrefix}: ${requirement} (patient: ${pd}).${note ? ` ${note}` : ""}`;
     }

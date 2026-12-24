@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   AlertTriangle,
@@ -12,7 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { useApi } from "../api";
-import { useMission } from "../missionContext";
+import { PRESET_CONDITIONS, useMission } from "../missionContext";
 import {
   Badge,
   Empty,
@@ -23,6 +23,7 @@ import {
   when,
 } from "../components/ui";
 import { primaryReasonPlain } from "../utils/plainEnglish";
+import PopulationTrends from "../components/PopulationTrends";
 import Scout from "./Scout";
 
 const COLORS = ["#3A8F6B", "#C05656", "#C98A2E"];
@@ -154,14 +155,20 @@ function DistributionDonut({ data = [], total = 0 }) {
 
 export default function Dashboard() {
   const navigate = useNavigate();
-  const { data: d, error: dashErr } = useApi("/dashboard");
+  const { data: d, error: dashErr, reload: reloadDashboard } = useApi("/dashboard");
   const {
     state,
     loadingInit,
     error: missionErr,
+    mutatedTick,
+    setCondition,
     setSelectedPatientId,
     openCustomModal,
   } = useMission();
+
+  useEffect(() => {
+    if (mutatedTick > 0) reloadDashboard();
+  }, [mutatedTick]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [tab, setTab] = useState("mission");
   const [triageFilter, setTriageFilter] = useState("ALL");
@@ -206,9 +213,10 @@ export default function Dashboard() {
       />
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#DBD8D0] pb-2.5">
-        <div className="flex gap-1.5">
+        <div className="flex flex-wrap gap-1.5">
           {[
             ["mission", "Mission Triage"],
+            ["trends", "Population Trends"],
             ["scout", "Trial Scout"],
           ].map(([k, label]) => (
             <button
@@ -242,6 +250,14 @@ export default function Dashboard() {
 
       {tab === "scout" ? (
         <Scout />
+      ) : tab === "trends" ? (
+        <PopulationTrends
+          onDiscoverCondition={(cond) => {
+            setCondition(cond);
+            setTab("mission");
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }}
+        />
       ) : (
         <>
           <Notice error>{dashErr || missionErr}</Notice>
@@ -250,8 +266,24 @@ export default function Dashboard() {
             <Loading />
           ) : !trial ? (
             <Empty>
-              Enter a condition in the top bar (for example <strong>Type 2 Diabetes</strong>) and click{" "}
-              <strong>Run Mission</strong> to discover the top recruiting trial and triage all 22 synthetic patients.
+              <div className="space-y-3">
+                <p>
+                  Enter any condition in the top bar (or pick a quick condition below) and click{" "}
+                  <strong>Run Mission</strong> to discover the top recruiting trial and triage the synthetic patient cohort.
+                </p>
+                <div className="flex flex-wrap justify-center gap-1.5">
+                  {PRESET_CONDITIONS.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => setCondition(c)}
+                      className="rounded-full border border-[#D6D2C9] bg-[#F0EEE9] px-3 py-1 text-xs font-medium text-[#1F1E1C] transition hover:border-[#2F2D2A] hover:bg-[#E6E3DC]"
+                    >
+                      {c}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </Empty>
           ) : (
             <div className="space-y-4">

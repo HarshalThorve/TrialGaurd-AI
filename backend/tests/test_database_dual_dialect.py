@@ -201,7 +201,7 @@ def pg_test_session_factory():
 def test_postgres_seed_json_and_hash_parity(pg_test_session_factory):
     with pg_test_session_factory() as db:
         seed.seed(db)
-        assert db.query(models.PatientProfile).count() == 22
+        assert db.query(models.PatientProfile).count() == 42
         assert db.query(models.ClinicalTrial).count() == 3
         chain = audit.verify_chain(db)
         assert chain["valid"] is True and chain["checked"] >= 20

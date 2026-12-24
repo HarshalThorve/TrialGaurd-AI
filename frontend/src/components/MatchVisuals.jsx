@@ -228,10 +228,10 @@ export function isSatisfiedOrAltFail(ev) {
 }
 
 function classifyEvalBucket(ev) {
+  if (!ev.verified && ev.result !== "FAIL") return "unverified";
   if (ev.result === "PASS") return "pass";
   if (isSatisfiedOrAltFail(ev)) return "or_alt";
   if (ev.result === "FAIL") return "fail";
-  if (!ev.verified && /not been verified|awaiting coordinator verification/i.test(ev.note || "")) return "unverified";
   if (ev.field === "other" || ev.unsupported) return "other";
   return "gap";
 }
@@ -284,7 +284,7 @@ function CategoryIcon({ ev, size = 14, className = "" }) {
   return <FileQuestion size={size} className={className} />;
 }
 
-function BucketPill({ bucket }) {
+function BucketPill({ bucket, labelOverride }) {
   const meta = BUCKET_META[bucket] || BUCKET_META.gap;
   return (
     <span
@@ -293,7 +293,7 @@ function BucketPill({ bucket }) {
       {bucket === "pass" && <Check size={11} strokeWidth={2.75} />}
       {bucket === "fail" && <X size={11} strokeWidth={2.75} />}
       {bucket === "gap" && <AlertTriangle size={11} strokeWidth={2.5} />}
-      {meta.shortLabel}
+      {labelOverride || meta.shortLabel}
     </span>
   );
 }
@@ -647,7 +647,7 @@ function buildGaugeSpecs(evaluations, criteriaList, activePatient, cohortRows, a
 
   for (const ev of evaluations) {
     const bucket = classifyEvalBucket(ev);
-    if (bucket === "unverified") continue;
+    if (bucket === "unverified" && !ev.preliminary) continue;
     const crit = byId.get(ev.criterion_id);
     if (!crit) continue;
     const field = normField(crit.field);
@@ -703,7 +703,7 @@ function buildGaugeSpecs(evaluations, criteriaList, activePatient, cohortRows, a
         field,
         label: FIELD_LABELS[field] || crit.field,
         kind: ev.kind,
-        bucket: bucket === "pass" || bucket === "fail" ? bucket : "gap",
+        bucket: bucket === "pass" || bucket === "fail" || bucket === "unverified" ? bucket : "gap",
         missing: true,
         missingReason: ev.note || `No ${FIELD_LABELS[field] || field} recorded`,
         cutoffLabel,
@@ -720,7 +720,7 @@ function buildGaugeSpecs(evaluations, criteriaList, activePatient, cohortRows, a
         field,
         label: FIELD_LABELS[field] || crit.field,
         kind: ev.kind,
-        bucket: bucket === "pass" || bucket === "fail" ? bucket : "gap",
+        bucket: bucket === "pass" || bucket === "fail" || bucket === "unverified" ? bucket : "gap",
         missing: true,
         missingReason: ev.note || "Unit could not be converted for gauge.",
         cutoffLabel,
@@ -802,9 +802,10 @@ function buildGaugeSpecs(evaluations, criteriaList, activePatient, cohortRows, a
       label: FIELD_LABELS[field] || crit.field,
       kind: ev.kind,
       bucket,
+      isUnverifiedPreview: bucket === "unverified",
       missing: false,
       primaryVal,
-      subLine,
+      subLine: bucket === "unverified" ? `${subLine} · Draft preview (verify rule)` : subLine,
       cutoffLabel,
       safeZones,
       outZones,
@@ -920,7 +921,10 @@ export function LabRadialGauges({ evaluations, criteriaList, activePatient, coho
                   <span className="text-sm font-semibold text-[#1F1E1C]">{s.label}</span>
                   <span className="text-[11px] capitalize text-[#8A867E]">{s.kind}</span>
                 </div>
-                <BucketPill bucket={s.bucket} />
+                <BucketPill
+                  bucket={s.bucket}
+                  labelOverride={s.isUnverifiedPreview ? "Draft · Unverified" : undefined}
+                />
               </div>
 
               <div className="my-2 flex flex-col items-center">
@@ -943,7 +947,7 @@ export function LabRadialGauges({ evaluations, criteriaList, activePatient, coho
                       />
                     ) : null;
                   })}
-                  {/* Safe/eligible sage arc zones */}
+                  {/* Safe/eligible arc zone (muted neutral when rule is unverified draft) */}
                   {s.safeZones.map(([a, b], i) => {
                     const d = arcPath(a, b);
                     return d ? (
@@ -951,7 +955,7 @@ export function LabRadialGauges({ evaluations, criteriaList, activePatient, coho
                         key={`s-${i}`}
                         d={d}
                         fill="none"
-                        stroke="#A7D1BD"
+                        stroke={s.isUnverifiedPreview ? "#D6D2C9" : "#A7D1BD"}
                         strokeWidth={G_STROKE}
                       />
                     ) : null;

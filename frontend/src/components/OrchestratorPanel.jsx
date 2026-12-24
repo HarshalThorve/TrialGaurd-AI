@@ -37,7 +37,14 @@ const DECISIONS = {
   UNRESOLVED: "Unresolved (keep in queue)",
 };
 
-function ResultPill({ result, orAlt = false }) {
+function ResultPill({ result, orAlt = false, unverified = false }) {
+  if (unverified) {
+    return (
+      <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-[#EFECE6] px-2.5 py-0.5 text-[11px] font-semibold text-[#5E5A53] ring-1 ring-[#D9D4CB]">
+        Draft · Unverified
+      </span>
+    );
+  }
   if (orAlt) {
     return (
       <span className="inline-flex items-center gap-1 rounded-full bg-[#E9F3EE] px-2.5 py-0.5 text-[11px] font-semibold text-[#286A4E] ring-1 ring-[#C5DFD3]">
@@ -66,7 +73,8 @@ function ResultPill({ result, orAlt = false }) {
   );
 }
 
-function rowHighlight(result, orAlt = false) {
+function rowHighlight(result, orAlt = false, unverified = false) {
+  if (unverified) return "bg-[#F0EEE9]/45";
   if (orAlt) return "bg-[#E9F3EE]/35";
   if (result === "FAIL") return "bg-[#F7EAEA]/55";
   if (result === "UNKNOWN") return "bg-[#F8F0E3]/55";
@@ -183,13 +191,15 @@ export default function OrchestratorPanel({ onWorkflowMutated }) {
     let orAlt = 0;
     let missing = 0;
     let fail = 0;
+    let unverified = 0;
     for (const ev of evaluations) {
-      if (ev.result === "PASS") pass += 1;
+      if (!ev.verified && ev.result !== "FAIL") unverified += 1;
+      else if (ev.result === "PASS") pass += 1;
       else if (isSatisfiedOrAltFail(ev)) orAlt += 1;
       else if (ev.result === "FAIL") fail += 1;
       else missing += 1;
     }
-    return { total: evaluations.length, pass, orAlt, missing, fail };
+    return { total: evaluations.length, pass, orAlt, missing, fail, unverified };
   }, [evaluations]);
 
   // Cancel active hero speech when switching patients or trials
@@ -238,10 +248,58 @@ export default function OrchestratorPanel({ onWorkflowMutated }) {
     };
   }, [activeResult, bucketCounts, evaluations, isCustomMode, research?.articles, trial]);
 
-  const checklist = mission?.checklist || [];
-  const visibleChecklist = checklist.slice(0, 6);
+  // Strictly scope Agent 4 checklist to the active patient's own evaluations (never leak cohort-wide missing fields).
+  const patientChecklist = useMemo(() => {
+    if (isCustomMode || !activeResult) return [];
+    const grouped = new Map();
+    for (const ev of evaluations) {
+      const isOpen = ev?.result === "UNKNOWN" || ev?.verified === false;
+      if (!isOpen) continue;
+      const field = ev?.field || "other";
+      const requirement = ev?.requirement || "Manual assessment required";
+      const key = `${field}|${requirement}`;
+      if (grouped.has(key)) continue;
+      const isUnverified = ev?.verified === false;
+      const isMissing =
+        ev?.result === "UNKNOWN" &&
+        String(ev?.patient_data || "").trim().toLowerCase() !== "not evaluated" &&
+        !ev?.unsupported;
+      let action;
+      let status;
+      if (isUnverified && !isMissing) {
+        action = `Verify unverified rule '${requirement}' against eligibility text and confirm ${field} value.`;
+        status = "UNVERIFIED";
+      } else if (isMissing) {
+        action = `Collect or confirm missing ${field} data required to evaluate '${requirement}'.`;
+        status = "MISSING_DATA";
+      } else if (ev?.unsupported) {
+        action = `Manually review unsupported ${field} requirement against full patient history.`;
+        status = "MANUAL_CHECK";
+      } else {
+        action = `Collect or confirm missing ${field} data required to evaluate '${requirement}'.`;
+        status = "MISSING_DATA";
+      }
+      grouped.set(key, {
+        criterion_id: ev?.criterion_id,
+        field,
+        kind: ev?.kind,
+        requirement,
+        status,
+        reason: ev?.note || "Verify against source chart and trial text.",
+        action,
+        source_text: ev?.source_text || "",
+      });
+    }
+    const rank = { MISSING_DATA: 0, UNVERIFIED: 1, MANUAL_CHECK: 2 };
+    return [...grouped.values()].sort(
+      (a, b) =>
+        (rank[a.status] ?? 9) - (rank[b.status] ?? 9) ||
+        String(a.field).localeCompare(String(b.field)),
+    );
+  }, [activeResult, evaluations, isCustomMode]);
+  const visibleChecklist = patientChecklist.slice(0, 6);
   const completedChecks = visibleChecklist.reduce((acc, item, idx) => {
-    const key = `${trial?.id}-${item.criterion_id || item.field}-${idx}`;
+    const key = `${trial?.id}-${activeResult?.patient_id || ""}-${item.criterion_id || item.field}-${idx}`;
     return acc + (checkedItems[key] ? 1 : 0);
   }, 0);
   const checkPct = visibleChecklist.length
@@ -252,7 +310,7 @@ export default function OrchestratorPanel({ onWorkflowMutated }) {
   const hasPrelim = Boolean(mission?.preliminary_screening);
   const latestReview = activeResult?.review;
   const humanReviewed = Boolean(latestReview && latestReview.decision !== "UNRESOLVED");
-  const actionNeededCount = evalCounts.missing + evalCounts.fail;
+  const actionNeededCount = evalCounts.missing + evalCounts.fail + evalCounts.unverified;
 
   const toggleVerifyRow = (index) => {
     setLocalCriteria((rows) =>
@@ -358,7 +416,7 @@ export default function OrchestratorPanel({ onWorkflowMutated }) {
       {!trial ? (
         <Empty>
           Enter a condition in the top bar (for example <strong>Type 2 Diabetes</strong>) and click{" "}
-          <strong>Run Mission</strong> to discover the top recruiting trial, translate its criteria, screen all 22 synthetic patients, and open the 2-column review workspace.
+          <strong>Run Mission</strong> to discover the top recruiting trial, translate its criteria, screen the synthetic patient cohort, and open the 2-column review workspace.
         </Empty>
       ) : (
         <>
@@ -412,7 +470,7 @@ export default function OrchestratorPanel({ onWorkflowMutated }) {
                           className="btn-2 !px-2.5 !py-0.5 text-xs"
                           onClick={clearCustomResult}
                         >
-                          ← Back to {cohortRows.length || 22}-Patient Cohort
+                          ← Back to {cohortRows.length || "Synthetic"}-Patient Cohort
                         </button>
                       </>
                     ) : (
@@ -637,8 +695,9 @@ export default function OrchestratorPanel({ onWorkflowMutated }) {
                           {evaluations.map((ev) => {
                             const disp = formatCriterionDisplay(ev);
                             const orAlt = isSatisfiedOrAltFail(ev);
+                            const isUnverified = ev.verified === false && ev.result !== "FAIL";
                             return (
-                              <tr key={ev.criterion_id} className={rowHighlight(ev.result, orAlt)}>
+                              <tr key={ev.criterion_id} className={rowHighlight(ev.result, orAlt, isUnverified)}>
                                 <td className="td">
                                   <div className="font-semibold text-[#1F1E1C]">
                                     {disp.requirement}
@@ -671,7 +730,7 @@ export default function OrchestratorPanel({ onWorkflowMutated }) {
                                   ) : null}
                                 </td>
                                 <td className="td text-right">
-                                  <ResultPill result={ev.result} orAlt={orAlt} />
+                                  <ResultPill result={ev.result} orAlt={orAlt} unverified={isUnverified} />
                                 </td>
                               </tr>
                             );
@@ -682,7 +741,9 @@ export default function OrchestratorPanel({ onWorkflowMutated }) {
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#EAE6DE] bg-[#F0EEE9]/60 px-5 py-2.5 text-xs text-[#6D6962]">
                       <span className="tabular-nums">
                         <strong className="text-[#1F1E1C]">{evalCounts.pass}</strong> of <strong className="text-[#1F1E1C]">{evalCounts.total}</strong>{" "}
-                        criteria pass{evalCounts.orAlt > 0 ? ` (+${evalCounts.orAlt} OR alt met)` : ""}
+                        {evalCounts.unverified > 0 ? "criteria verified & passed" : "criteria pass"}
+                        {evalCounts.orAlt > 0 ? ` (+${evalCounts.orAlt} OR alt met)` : ""}
+                        {evalCounts.unverified > 0 ? ` · ${evalCounts.unverified} unverified draft` : ""}
                       </span>
                       <span className="text-[11px] tabular-nums text-[#8A867E]">
                         {actionNeededCount} item(s) need coordinator action · No automated disposition
@@ -707,7 +768,9 @@ export default function OrchestratorPanel({ onWorkflowMutated }) {
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#EAE6DE] bg-[#F0EEE9]/60 px-5 py-2.5 text-xs text-[#6D6962]">
                       <span className="tabular-nums">
                         <strong className="text-[#1F1E1C]">{evalCounts.pass}</strong> of <strong className="text-[#1F1E1C]">{evalCounts.total}</strong>{" "}
-                        criteria pass{evalCounts.orAlt > 0 ? ` (+${evalCounts.orAlt} OR alt met)` : ""}
+                        {evalCounts.unverified > 0 ? "criteria verified & passed" : "criteria pass"}
+                        {evalCounts.orAlt > 0 ? ` (+${evalCounts.orAlt} OR alt met)` : ""}
+                        {evalCounts.unverified > 0 ? ` · ${evalCounts.unverified} unverified draft` : ""}
                       </span>
                       <span className="text-[11px] tabular-nums text-[#8A867E]">
                         {actionNeededCount} item(s) need coordinator action · No automated disposition
@@ -772,7 +835,7 @@ export default function OrchestratorPanel({ onWorkflowMutated }) {
                     {visibleChecklist.length > 0 && (
                       <ul className="max-h-44 space-y-2 overflow-y-auto pr-0.5 text-xs">
                         {visibleChecklist.map((item, idx) => {
-                          const key = `${trial.id}-${item.criterion_id || item.field}-${idx}`;
+                          const key = `${trial.id}-${activeResult?.patient_id || ""}-${item.criterion_id || item.field}-${idx}`;
                           const done = Boolean(checkedItems[key]);
                           const disp = formatChecklistDisplay(item);
                           return (

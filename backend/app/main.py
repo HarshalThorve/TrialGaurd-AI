@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from . import audit, config, models, seed
 from .database import Base, SessionLocal, engine, get_db
-from .routers import assistant, matching, orchestrator, patients, research, trials
+from .routers import analytics, assistant, matching, orchestrator, patients, research, trials
 from .services import gemini
 
 logger = logging.getLogger(__name__)
@@ -51,7 +51,7 @@ async def unhandled_exception(_request: Request, exc: Exception):
     return JSONResponse(status_code=500, content={"detail": "Internal server error."})
 
 
-for r in (trials, patients, matching, research, orchestrator, assistant):
+for r in (trials, patients, matching, research, orchestrator, assistant, analytics):
     app.include_router(r.router)
 
 

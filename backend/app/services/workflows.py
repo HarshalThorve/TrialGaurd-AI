@@ -107,27 +107,30 @@ def discover_trials(
     try:
         payload, source, fetched = cached(
             db,
-            ["ctgov", cond_clean.lower(), key_clean.lower(), status, phase],
+            ["ctgov_v3", cond_clean.lower(), key_clean.lower(), status, phase],
             lambda: ctgov.search(cond_clean, key_clean, status, phase),
         )
         seen_ids: set[str] = set()
-        studies = []
+        raw_studies = []
         for s in payload["studies"]:
             sid = s.get("id")
             if not sid or sid in seen_ids:
                 continue
             seen_ids.add(sid)
-            studies.append(s)
+            raw_studies.append(s)
+        studies = ctgov.filter_and_rank_studies(raw_studies, condition=cond_clean, keyword=key_clean)
+        valid_cols = {c.name for c in models.ClinicalTrial.__table__.columns}
         for s in studies:
+            row_data = {k: v for k, v in s.items() if k in valid_cols}
             existing = db.get(models.ClinicalTrial, s["id"])
             if existing:
                 if source == "live":
-                    if existing.eligibility_text != s.get("eligibility_text", ""):
+                    if existing.eligibility_text != row_data.get("eligibility_text", ""):
                         changed_eligibility.append(s["id"])
-                    for k, v in s.items():
+                    for k, v in row_data.items():
                         setattr(existing, k, v)
             else:
-                db.add(models.ClinicalTrial(**s))
+                db.add(models.ClinicalTrial(**row_data))
         if source == "cache":
             warning = f"ClinicalTrials.gov is unreachable. Showing results cached at {fetched}."
     except ApiUnavailable as exc:
@@ -139,6 +142,7 @@ def discover_trials(
             hay = f"{t.title} {' '.join(t.conditions)} {t.description}".lower()
             if all(w in hay for w in words) and (not status or t.status == status) and (not phase or phase in t.phase):
                 studies.append(trial_as_dict(t))
+        studies = ctgov.filter_and_rank_studies(studies, condition=cond_clean, keyword=key_clean)
     extra = f" (eligibility text updated: {', '.join(changed_eligibility)})" if changed_eligibility else ""
     audit.log(db, f"Trial search ({source}): {cond_clean} {key_clean}".strip() + extra, audit_module)
     return {"source": source, "warning": warning, "studies": studies}
@@ -158,7 +162,11 @@ def extract_trial_criteria(
     warning, items, origin = None, None, "rules"
     if method == "gemini" or (method == "auto" and config.gemini_key()):
         try:
-            items, origin = extraction.parse_ai_json(gemini.extract_criteria(text), text), "gemini"
+            items, origin = extraction.parse_ai_json(
+                gemini.extract_criteria(text),
+                text,
+                eligibility_metadata=getattr(trial, "eligibility_metadata", None),
+            ), "gemini"
         except gemini.GeminiUnavailable as exc:
             warning = str(exc)
         except ValueError as exc:  # includes JSON and schema validation errors
@@ -167,7 +175,7 @@ def extract_trial_criteria(
     if items is None:
         if method == "gemini":
             raise HTTPException(503, warning)
-        items = extraction.rule_extract(text)
+        items = extraction.rule_extract(text, eligibility_metadata=getattr(trial, "eligibility_metadata", None))
         warning = (warning or "No Gemini API key is configured.") + " Used the local rule-based extractor (not AI)."
     core.save_criteria(db, trial, items, origin)
     audit.log(db, f"Extracted {len(items)} draft criteria ({origin})", audit_module, trial_id)

@@ -84,7 +84,7 @@ class ErrorBoundary extends Component {
 function App() {
   const [open, setOpen] = useState(false);
   const [who, setWho] = useState(reviewer.get());
-  const { data: health, error } = useApi("/health");
+  const { data: health } = useApi("/health");
   const location = useLocation();
 
   useEffect(() => {
@@ -177,36 +177,6 @@ function App() {
                 Every match is decision support. A coordinator verifies evidence before disposition.
               </p>
             </div>
-
-            <div className="rounded-xl border border-[#423E3A] bg-[#2E2B28] px-3 py-2.5 text-xs">
-              <div className="flex items-start gap-2">
-                <span
-                  className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
-                    error
-                      ? "bg-[#C05656]"
-                      : health?.gemini_configured
-                        ? "bg-[#3A8F6B]"
-                        : "bg-[#C98A2E]"
-                  }`}
-                />
-                <div className="leading-snug">
-                  <div className="font-semibold text-[#E8E4DC]">
-                    100% Synthetic Data
-                  </div>
-                  <div className="text-[#B5AFA6]">Human-in-the-Loop</div>
-                  <div className="mt-1 text-[11px] text-[#B5AFA6]">
-                    {error
-                      ? "Backend offline"
-                      : health?.gemini_configured
-                        ? `Gemini ready · ${health.gemini_model}`
-                        : "Rule mode (no Gemini key)"}
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div className="whitespace-nowrap px-1 text-[10px] font-semibold uppercase tracking-[0.09em] text-[#B5AFA6]">
-              TRIALGUARD · DEMO ENVIRONMENT
-            </div>
           </div>
           </aside>
         </div>
@@ -252,11 +222,7 @@ function App() {
           </div>
 
           <footer className="border-t border-[#DBD8D0] bg-[#F4F2EE] px-4 py-3 md:px-7">
-            <div className="mx-auto flex max-w-[1380px] flex-wrap items-center justify-between gap-2 text-xs text-[#6D6962]">
-              <span className="inline-flex items-center gap-1.5">
-                <ShieldCheck size={13} className="text-[#6D6962]" />
-                Synthetic research workspace · Not for clinical use
-              </span>
+            <div className="mx-auto flex max-w-[1380px] flex-wrap items-center justify-end gap-2 text-xs text-[#6D6962]">
               <span className="font-medium tracking-wide text-[#8A867E]">
                 TRIALGUARD · DEMO ENVIRONMENT
               </span>

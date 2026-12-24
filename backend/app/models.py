@@ -32,6 +32,7 @@ class ClinicalTrial(Base):
     conditions: Mapped[list] = mapped_column(JSON, default=list)
     locations: Mapped[list] = mapped_column(JSON, default=list)
     eligibility_text: Mapped[str] = mapped_column(Text, default="")
+    eligibility_metadata: Mapped[dict] = mapped_column(JSON, default=dict)
     source_url: Mapped[str] = mapped_column(String, default="")
     is_sample: Mapped[bool] = mapped_column(Boolean, default=False)
     discovered_at: Mapped[str] = mapped_column(String, default=now)
